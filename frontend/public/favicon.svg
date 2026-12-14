@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+      <stop offset="0" stop-color="#12244A"/>
+      <stop offset="0.55" stop-color="#0C1730"/>
+      <stop offset="1" stop-color="#070D1C"/>
+    </linearGradient>
+    <linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#38BDF8" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#818CF8" stop-opacity="0.75"/>
+    </linearGradient>
+    <linearGradient id="fg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+      <stop offset="0" stop-color="#E0F2FE"/>
+      <stop offset="0.45" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="dock" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="0">
+      <stop offset="0" stop-color="#22D3EE" stop-opacity="0.15"/>
+      <stop offset="0.5" stop-color="#22D3EE" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#818CF8" stop-opacity="0.15"/>
+    </linearGradient>
+    <radialGradient id="glow" gradientUnits="userSpaceOnUse" cx="256" cy="244" r="190">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- App tile -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="9" y="9" width="494" height="494" rx="105" fill="none" stroke="url(#edge)" stroke-width="5"/>
+  <circle cx="256" cy="244" r="170" fill="url(#glow)"/>
+
+  <!-- Terminal prompt: >_ -->
+  <path d="M154 184 L246 256 L154 328" fill="none" stroke="url(#fg)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M272 328 H360" fill="none" stroke="url(#fg)" stroke-width="34" stroke-linecap="round"/>
+
+  <!-- Dock: subtle bollards and a pier line -->
+  <path d="M290 356 V388 M342 356 V388" fill="none" stroke="#22D3EE" stroke-width="11" stroke-linecap="round" opacity="0.55"/>
+  <path d="M112 400 H400" fill="none" stroke="url(#dock)" stroke-width="10" stroke-linecap="round"/>
+</svg>

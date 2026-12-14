@@ -1,0 +1,39 @@
+version: '3'
+
+info:
+  companyName: "TermDock Studio"
+  productName: "TermDock"
+  productIdentifier: "com.termdock.desktop"
+  description: "Windows SSH / SFTP / FTP 桌面客户端与服务器监控、Docker 管理工具"
+  copyright: "© 2026 TermDock"
+  comments: "Built with Wails v3.0.0"
+  version: "1.0.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+    watched_extension:
+      - "*.go"
+  git_ignore: true
+  executes:
+    - cmd: wails3 task common:install:frontend:deps
+      type: once
+    - cmd: wails3 task common:dev:frontend
+      type: background
+    - cmd: wails3 task build
+      type: blocking
+    - cmd: wails3 task run
+      type: primary
+
+file_associations: []

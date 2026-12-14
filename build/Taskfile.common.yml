@@ -1,0 +1,40 @@
+version: '3'
+
+tasks:
+  go:mod:tidy:
+    summary: 整理 Go 模块依赖
+    cmds:
+      - go mod tidy
+
+  install:frontend:deps:
+    summary: 安装前端依赖
+    dir: frontend
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    preconditions:
+      - sh: npm --version
+        msg: "未检测到 npm，请先安装 Node.js 18+"
+    cmds:
+      - npm install
+
+  build:frontend:
+    summary: 构建前端生产资源
+    dir: frontend
+    deps:
+      - task: install:frontend:deps
+    cmds:
+      - npm run build
+
+  dev:frontend:
+    summary: 启动前端 Vite 开发服务器
+    dir: frontend
+    cmds:
+      - npm run dev -- --port {{.VITE_PORT | default 9245}} --strictPort
+
+  generate:bindings:
+    summary: 生成 Wails v3 Go-TypeScript 绑定
+    cmds:
+      - wails3 generate bindings -ts -d frontend/bindings

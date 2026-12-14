@@ -1,0 +1,31 @@
+version: '3'
+
+includes:
+  common: ./build/Taskfile.common.yml
+  windows: ./build/windows/Taskfile.yml
+
+vars:
+  APP_NAME: TermDock
+  BIN_DIR: bin
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
+
+tasks:
+  build:
+    summary: 构建应用（默认当前平台）
+    cmds:
+      - task: "{{OS}}:build"
+
+  package:
+    summary: 打包发布版本（默认当前平台）
+    cmds:
+      - task: "{{OS}}:package"
+
+  run:
+    summary: 运行已构建的应用
+    cmds:
+      - task: "{{OS}}:run"
+
+  dev:
+    summary: 启动 Wails v3 开发模式（热重载）
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}

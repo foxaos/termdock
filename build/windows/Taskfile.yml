@@ -1,0 +1,29 @@
+version: '3'
+
+includes:
+  common: ../Taskfile.common.yml
+
+tasks:
+  build:
+    summary: 构建 Windows 应用（开发模式不重复构建前端）
+    deps:
+      - task: common:go:mod:tidy
+    cmds:
+      - '{{if eq .PRODUCTION "true"}}go build -tags production -ldflags "-w -s -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{else}}go build -gcflags=all="-l" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{end}}'
+    env:
+      GOOS: windows
+      GOARCH: '{{.ARCH | default ARCH}}'
+
+  package:
+    summary: 构建 Windows 生产发布版本（含前端编译）
+    deps:
+      - task: common:build:frontend
+    cmds:
+      - task: build
+        vars:
+          PRODUCTION: "true"
+
+  run:
+    summary: 运行 Windows 可执行程序
+    cmds:
+      - '{{.BIN_DIR}}/{{.APP_NAME}}.exe'

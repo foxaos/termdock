@@ -1,0 +1,16 @@
+{
+  "fixed": {
+    "file_version": "1.0.0.0",
+    "product_version": "1.0.0.0"
+  },
+  "info": {
+    "0409": {
+      "ProductVersion": "1.0.0",
+      "CompanyName": "TermDock Studio",
+      "FileDescription": "TermDock - SSH / SFTP / FTP Desktop Client",
+      "LegalCopyright": "Copyright © 2026 TermDock",
+      "ProductName": "TermDock",
+      "Comments": "Windows SSH/FTP Client with Server Monitor & Docker Manager"
+    }
+  }
+}
