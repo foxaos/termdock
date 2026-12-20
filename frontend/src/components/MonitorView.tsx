@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -11,12 +11,17 @@ import {
   Server,
 } from 'lucide-react';
 import { MonitorAPI } from '../api/wailsBridge';
-import type { ServerMetrics } from '../types';
-import { formatBytes } from '../utils/format';
+import { useI18n } from '../i18n/I18nContext';
+import type { NetInterface, ServerMetrics } from '../types';
+import { formatBytes, formatSpeed, formatUptime } from '../utils/format';
 
 interface MonitorViewProps {
   sessionId: string;
   active: boolean;
+}
+
+interface NetRateMap {
+  [nicName: string]: { rxPerSec: number; txPerSec: number };
 }
 
 const Sparkline: React.FC<{ values: number[]; stroke: string; fill: string }> = ({
@@ -48,15 +53,30 @@ const Sparkline: React.FC<{ values: number[]; stroke: string; fill: string }> = 
 };
 
 export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) => {
+  const { lang, t, trMsg } = useI18n();
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
   const [memHistory, setMemHistory] = useState<number[]>([]);
+  const [netRates, setNetRates] = useState<NetRateMap>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [intervalSec, setIntervalSec] = useState(3);
 
+  const inFlightRef = useRef(false);
+  const prevNetSnapshotRef = useRef<{ ts: number; map: Map<string, NetInterface> } | null>(null);
+
+  useEffect(() => {
+    setMetrics(null);
+    setCpuHistory([]);
+    setMemHistory([]);
+    setNetRates({});
+    prevNetSnapshotRef.current = null;
+  }, [sessionId]);
+
   const fetchMetrics = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     setError('');
     try {
@@ -64,12 +84,37 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
       setMetrics(data);
       setCpuHistory((prev) => [...prev.slice(-29), data.cpuUsagePercent]);
       setMemHistory((prev) => [...prev.slice(-29), data.memUsagePercent]);
+
+      // Compute real-time RX/TX throughput per network interface
+      const nextMap = new Map<string, NetInterface>();
+      for (const nic of data.network || []) {
+        nextMap.set(nic.name, nic);
+      }
+      const prevSnap = prevNetSnapshotRef.current;
+      if (prevSnap && data.timestamp > prevSnap.ts) {
+        const dtSec = (data.timestamp - prevSnap.ts) / 1000;
+        if (dtSec > 0.2) {
+          const computed: NetRateMap = {};
+          for (const nic of data.network || []) {
+            const old = prevSnap.map.get(nic.name);
+            if (old && nic.rxBytes >= old.rxBytes && nic.txBytes >= old.txBytes) {
+              computed[nic.name] = {
+                rxPerSec: (nic.rxBytes - old.rxBytes) / dtSec,
+                txPerSec: (nic.txBytes - old.txBytes) / dtSec,
+              };
+            }
+          }
+          setNetRates(computed);
+        }
+      }
+      prevNetSnapshotRef.current = { ts: data.timestamp, map: nextMap };
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(trMsg(e instanceof Error ? e.message : String(e)));
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [sessionId]);
+  }, [sessionId, trMsg]);
 
   useEffect(() => {
     if (!active) return;
@@ -96,10 +141,13 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Activity className="h-4 w-4 text-sky-400" />
-          <h2 className="text-sm font-semibold text-slate-100">服务器实时资源监控</h2>
+          <h2 className="text-sm font-semibold text-slate-100">{t.monitor.title}</h2>
           {metrics && (
             <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] text-emerald-300">
-              {metrics.hostname || 'Linux Host'} · 运行时间 {metrics.uptimeHuman || '-'}
+              {t.monitor.uptimeBadge(
+                metrics.hostname || 'Linux Host',
+                formatUptime(metrics.uptimeSeconds, lang)
+              )}
             </span>
           )}
         </div>
@@ -110,10 +158,11 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             onChange={(e) => setIntervalSec(Number(e.target.value))}
             className="rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-slate-300 outline-none"
           >
-            <option value={2}>每 2 秒刷新</option>
-            <option value={3}>每 3 秒刷新</option>
-            <option value={5}>每 5 秒刷新</option>
-            <option value={10}>每 10 秒刷新</option>
+            {[2, 3, 5, 10].map((sec) => (
+              <option key={sec} value={sec}>
+                {t.monitor.everyNSeconds(sec)}
+              </option>
+            ))}
           </select>
           <button
             onClick={() => setAutoRefresh((v) => !v)}
@@ -124,14 +173,14 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             }`}
           >
             {autoRefresh ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {autoRefresh ? '自动刷新中' : '已暂停'}
+            {autoRefresh ? t.monitor.autoRefreshing : t.monitor.paused}
           </button>
           <button
             onClick={fetchMetrics}
             className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            立即刷新
+            {t.monitor.refreshNow}
           </button>
         </div>
       </div>
@@ -144,7 +193,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
 
       {!metrics ? (
         <div className="flex flex-1 items-center justify-center text-slate-500">
-          {loading ? '正在采集远程服务器硬件与系统指标...' : '点击“立即刷新”获取服务器信息'}
+          {loading ? t.monitor.collecting : t.monitor.clickToFetch}
         </div>
       ) : (
         <div className="space-y-4">
@@ -153,7 +202,7 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
               <div className="flex items-center gap-1.5 text-slate-400">
                 <Server className="h-3.5 w-3.5 text-sky-400" />
-                操作系统
+                {t.monitor.osTitle}
               </div>
               <div className="mt-1.5 truncate font-medium text-slate-100" title={metrics.os}>
                 {metrics.os || 'Linux'}
@@ -164,19 +213,19 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-              <div className="text-slate-400">平均负载 (1m / 5m / 15m)</div>
+              <div className="text-slate-400">{t.monitor.loadAvgTitle}</div>
               <div className="mt-1.5 font-mono text-base font-semibold text-slate-100">
                 {metrics.loadAvg1.toFixed(2)}{' '}
                 <span className="text-slate-500">/</span> {metrics.loadAvg5.toFixed(2)}{' '}
                 <span className="text-slate-500">/</span> {metrics.loadAvg15.toFixed(2)}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500">
-                逻辑核心数：{metrics.cpuCores} 核
+                {t.monitor.logicalCores(metrics.cpuCores)}
               </div>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-              <div className="text-slate-400">Swap 交换分区</div>
+              <div className="text-slate-400">{t.monitor.swapTitle}</div>
               <div className="mt-1.5 font-mono text-base font-semibold text-slate-100">
                 {formatBytes(metrics.swapUsedBytes)}{' '}
                 <span className="text-xs font-normal text-slate-500">
@@ -198,12 +247,12 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
-              <div className="text-slate-400">物理内存缓存</div>
+              <div className="text-slate-400">{t.monitor.memCacheTitle}</div>
               <div className="mt-1.5 font-mono text-base font-semibold text-slate-100">
                 {formatBytes(metrics.memCachedBytes)}
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500">
-                空闲内存：{formatBytes(metrics.memFreeBytes)}
+                {t.monitor.freeMem(formatBytes(metrics.memFreeBytes))}
               </div>
             </div>
           </div>
@@ -216,10 +265,13 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
                 <div>
                   <div className="flex items-center gap-1.5 text-slate-300">
                     <Cpu className="h-4 w-4 text-sky-400" />
-                    <span className="font-semibold">CPU 使用率</span>
+                    <span className="font-semibold">{t.monitor.cpuUsageTitle}</span>
                   </div>
-                  <p className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={metrics.cpuModel}>
-                    {metrics.cpuModel || 'Unknown CPU'} ({metrics.cpuCores} Cores)
+                  <p
+                    className="mt-1 max-w-xs truncate text-[11px] text-slate-500"
+                    title={metrics.cpuModel}
+                  >
+                    {metrics.cpuModel || 'Unknown CPU'} ({t.monitor.coresUnit(metrics.cpuCores)})
                   </p>
                 </div>
                 <div className="font-mono text-2xl font-bold text-sky-400">
@@ -241,10 +293,13 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
                 <div>
                   <div className="flex items-center gap-1.5 text-slate-300">
                     <MemoryStick className="h-4 w-4 text-emerald-400" />
-                    <span className="font-semibold">内存使用率</span>
+                    <span className="font-semibold">{t.monitor.memUsageTitle}</span>
                   </div>
                   <p className="mt-1 font-mono text-[11px] text-slate-400">
-                    已用 {formatBytes(metrics.memUsedBytes)} / 总计 {formatBytes(metrics.memTotalBytes)}
+                    {t.monitor.memUsedSummary(
+                      formatBytes(metrics.memUsedBytes),
+                      formatBytes(metrics.memTotalBytes)
+                    )}
                   </p>
                 </div>
                 <div className="font-mono text-2xl font-bold text-emerald-400">
@@ -265,18 +320,18 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
             <div className="mb-3 flex items-center gap-2 font-semibold text-slate-200">
               <HardDrive className="h-4 w-4 text-amber-400" />
-              磁盘分区与容量使用 ({metrics.disks?.length || 0})
+              {t.monitor.diskSectionTitle(metrics.disks?.length || 0)}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">
-                    <th className="py-2 pr-3 font-medium">挂载点</th>
-                    <th className="py-2 pr-3 font-medium">文件系统</th>
-                    <th className="py-2 pr-3 font-medium">类型</th>
-                    <th className="py-2 pr-3 font-medium">已用 / 总容量</th>
-                    <th className="py-2 pr-3 font-medium">可用空间</th>
-                    <th className="w-44 py-2 font-medium">使用率</th>
+                    <th className="py-2 pr-3 font-medium">{t.monitor.colMount}</th>
+                    <th className="py-2 pr-3 font-medium">{t.monitor.colFs}</th>
+                    <th className="py-2 pr-3 font-medium">{t.monitor.colType}</th>
+                    <th className="py-2 pr-3 font-medium">{t.monitor.colUsedTotal}</th>
+                    <th className="py-2 pr-3 font-medium">{t.monitor.colAvail}</th>
+                    <th className="w-44 py-2 font-medium">{t.monitor.colUsage}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -318,21 +373,34 @@ export const MonitorView: React.FC<MonitorViewProps> = ({ sessionId, active }) =
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
               <div className="mb-3 flex items-center gap-2 font-semibold text-slate-200">
                 <Network className="h-4 w-4 text-indigo-400" />
-                网卡累计流量统计
+                {t.monitor.netSectionTitle}
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {metrics.network.map((nic) => (
-                  <div
-                    key={nic.name}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
-                  >
-                    <span className="font-mono font-medium text-slate-200">{nic.name}</span>
-                    <div className="text-right font-mono text-[11px]">
-                      <div className="text-emerald-400">↓ RX {formatBytes(nic.rxBytes)}</div>
-                      <div className="text-sky-400">↑ TX {formatBytes(nic.txBytes)}</div>
+                {metrics.network.map((nic) => {
+                  const rate = netRates[nic.name];
+                  return (
+                    <div
+                      key={nic.name}
+                      className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2"
+                    >
+                      <div>
+                        <span className="font-mono font-medium text-slate-200">{nic.name}</span>
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                          {t.monitor.totalTraffic}: ↓{formatBytes(nic.rxBytes)} · ↑
+                          {formatBytes(nic.txBytes)}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono text-[11px]">
+                        <div className="text-emerald-400">
+                          ↓ {rate ? formatSpeed(rate.rxPerSec) : formatBytes(nic.rxBytes)}
+                        </div>
+                        <div className="text-sky-400">
+                          ↑ {rate ? formatSpeed(rate.txPerSec) : formatBytes(nic.txBytes)}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

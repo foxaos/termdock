@@ -10,6 +10,14 @@ import (
 	"termdock/internal/models"
 )
 
+func normalizeLocalPath(localPath string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(localPath))
+	if runtime.GOOS == "windows" && len(cleaned) == 2 && cleaned[1] == ':' {
+		cleaned += `\`
+	}
+	return cleaned
+}
+
 // GetLocalHomeDir returns the user's home directory on the local PC.
 func (m *Manager) GetLocalHomeDir() string {
 	dir, err := os.UserHomeDir()
@@ -19,7 +27,7 @@ func (m *Manager) GetLocalHomeDir() string {
 		}
 		return "/"
 	}
-	return filepath.Clean(dir)
+	return normalizeLocalPath(dir)
 }
 
 // ListLocalDrives returns available drive roots on Windows (e.g., C:\, D:\) or ["/"] on Unix.
@@ -42,12 +50,12 @@ func (m *Manager) ListLocalDrives() []string {
 
 // GetLocalParentDir computes the parent directory of localPath safely across Windows drives.
 func (m *Manager) GetLocalParentDir(localPath string) string {
-	cleaned := filepath.Clean(localPath)
+	cleaned := normalizeLocalPath(localPath)
 	parent := filepath.Dir(cleaned)
 	if parent == "" || parent == "." {
 		return cleaned
 	}
-	return parent
+	return normalizeLocalPath(parent)
 }
 
 // ListLocalDir lists files and folders in a local directory.
@@ -55,11 +63,7 @@ func (m *Manager) ListLocalDir(localPath string) ([]models.FileEntry, error) {
 	if strings.TrimSpace(localPath) == "" {
 		localPath = m.GetLocalHomeDir()
 	}
-	cleaned := filepath.Clean(localPath)
-	// On Windows, "C:" without trailing backslash refers to current dir on C:; normalize to "C:\"
-	if runtime.GOOS == "windows" && len(cleaned) == 2 && cleaned[1] == ':' {
-		cleaned += `\`
-	}
+	cleaned := normalizeLocalPath(localPath)
 
 	dirEntries, err := os.ReadDir(cleaned)
 	if err != nil {
@@ -72,11 +76,19 @@ func (m *Manager) ListLocalDir(localPath string) ([]models.FileEntry, error) {
 		if err != nil {
 			continue
 		}
+		isDir := de.IsDir()
+		size := info.Size()
+		if info.Mode()&os.ModeSymlink != 0 {
+			if targetInfo, stErr := os.Stat(filepath.Join(cleaned, de.Name())); stErr == nil {
+				isDir = targetInfo.IsDir()
+				size = targetInfo.Size()
+			}
+		}
 		res = append(res, models.FileEntry{
 			Name:    de.Name(),
 			Path:    filepath.Join(cleaned, de.Name()),
-			Size:    info.Size(),
-			IsDir:   de.IsDir(),
+			Size:    size,
+			IsDir:   isDir,
 			Mode:    info.Mode().String(),
 			ModTime: info.ModTime().Format("2006-01-02 15:04:05"),
 		})
@@ -87,15 +99,19 @@ func (m *Manager) ListLocalDir(localPath string) ([]models.FileEntry, error) {
 
 // MakeLocalDir creates a folder on the local machine.
 func (m *Manager) MakeLocalDir(localPath string) error {
-	return os.MkdirAll(localPath, 0o755)
+	return os.MkdirAll(normalizeLocalPath(localPath), 0o755)
 }
 
 // RenameLocal renames or moves a local file or directory.
 func (m *Manager) RenameLocal(oldPath, newPath string) error {
-	return os.Rename(oldPath, newPath)
+	return os.Rename(normalizeLocalPath(oldPath), normalizeLocalPath(newPath))
 }
 
-// DeleteLocal deletes a local file or directory recursively.
+// DeleteLocal deletes a local file or directory recursively (without following top-level symlinks).
 func (m *Manager) DeleteLocal(localPath string) error {
-	return os.RemoveAll(localPath)
+	cleaned := normalizeLocalPath(localPath)
+	if info, err := os.Lstat(cleaned); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return os.Remove(cleaned)
+	}
+	return os.RemoveAll(cleaned)
 }

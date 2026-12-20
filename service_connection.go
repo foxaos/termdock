@@ -7,7 +7,7 @@ import (
 	"termdock/internal/storage"
 )
 
-// ConnectionService exposes SSH/FTP connection CRUD, import/export, and data directory settings.
+// ConnectionService exposes SSH/FTP connection CRUD, import/export, language, and data directory settings.
 type ConnectionService struct {
 	store *storage.Store
 }
@@ -51,9 +51,19 @@ func (s *ConnectionService) ImportConnections(filePath string, mode string) (mod
 	return s.store.ImportFromFile(filePath, mode)
 }
 
-// GetAppSettings returns the current data and cache directory paths.
+// GetAppSettings returns the current data/cache directory paths and UI language.
 func (s *ConnectionService) GetAppSettings() models.AppSettings {
 	return s.store.GetSettings()
+}
+
+// GetLanguage returns the persisted UI language ("zh" or "en").
+func (s *ConnectionService) GetLanguage() string {
+	return s.store.GetLanguage()
+}
+
+// SetLanguage updates and persists the UI language ("zh" or "en").
+func (s *ConnectionService) SetLanguage(lang string) (models.AppSettings, error) {
+	return s.store.SetLanguage(lang)
 }
 
 // SetDataDir switches the data/cache directory and optionally migrates existing connections.

@@ -24,7 +24,8 @@ import (
 const encPrefix = "enc:v1:"
 
 type bootstrapConfig struct {
-	DataDir string `json:"dataDir"`
+	DataDir  string `json:"dataDir"`
+	Language string `json:"language,omitempty"`
 }
 
 type exportEnvelope struct {
@@ -33,7 +34,8 @@ type exportEnvelope struct {
 	Connections []models.ConnectionConfig `json:"connections"`
 }
 
-// Store manages persisted SSH and FTP/FTPS connections and customizable data/cache directory.
+// Store manages persisted SSH, RDP, VNC, and FTP/FTPS connections, UI language,
+// and customizable data/cache directory.
 type Store struct {
 	mu             sync.RWMutex
 	defaultDataDir string
@@ -41,9 +43,18 @@ type Store struct {
 	dataDir        string
 	cacheDir       string
 	filePath       string
+	language       string
 	key            []byte
 	legacyKey      []byte
 	items          map[string]models.ConnectionConfig
+}
+
+func normalizeLanguage(lang string) string {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	if strings.HasPrefix(l, "en") {
+		return "en"
+	}
+	return "zh"
 }
 
 // NewStore initializes a connection store using the configured custom data directory
@@ -60,10 +71,16 @@ func NewStore() (*Store, error) {
 
 	bootstrapFile := filepath.Join(defaultDir, "settings.json")
 	activeDir := defaultDir
+	lang := "zh"
 	if raw, err := os.ReadFile(bootstrapFile); err == nil {
 		var bc bootstrapConfig
-		if json.Unmarshal(raw, &bc) == nil && strings.TrimSpace(bc.DataDir) != "" {
-			activeDir = filepath.Clean(bc.DataDir)
+		if json.Unmarshal(raw, &bc) == nil {
+			if strings.TrimSpace(bc.DataDir) != "" {
+				activeDir = filepath.Clean(bc.DataDir)
+			}
+			if strings.TrimSpace(bc.Language) != "" {
+				lang = normalizeLanguage(bc.Language)
+			}
 		}
 	}
 
@@ -79,6 +96,7 @@ func NewStore() (*Store, error) {
 		dataDir:        activeDir,
 		cacheDir:       filepath.Join(activeDir, "cache"),
 		filePath:       filepath.Join(activeDir, "connections.json"),
+		language:       lang,
 		key:            deriveMachineKey("termdock-portable-machine-key-v2"),
 		legacyKey:      deriveMachineKey(defaultDir),
 		items:          make(map[string]models.ConnectionConfig),
@@ -94,6 +112,19 @@ func ensureDataDirs(dir string) error {
 		return err
 	}
 	return os.MkdirAll(filepath.Join(dir, "cache"), 0o700)
+}
+
+func defaultPortForProtocol(p models.Protocol) int {
+	switch p {
+	case models.ProtocolSSH:
+		return 22
+	case models.ProtocolRDP:
+		return 3389
+	case models.ProtocolVNC:
+		return 5900
+	default:
+		return 21
+	}
 }
 
 func deriveMachineKey(salt string) []byte {
@@ -163,6 +194,56 @@ func (s *Store) decrypt(cipherText string) string {
 	return ""
 }
 
+func (s *Store) decryptSensitiveFields(c *models.ConnectionConfig) {
+	c.Password = s.decrypt(c.Password)
+	c.Passphrase = s.decrypt(c.Passphrase)
+	c.SSHTunnelPass = s.decrypt(c.SSHTunnelPass)
+	c.SSHTunnelPassphrase = s.decrypt(c.SSHTunnelPassphrase)
+}
+
+func sanitizeConnectionFields(cfg *models.ConnectionConfig, defaultGroup string) {
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.Host = strings.TrimSpace(cfg.Host)
+	cfg.Username = strings.TrimSpace(cfg.Username)
+	cfg.Group = strings.TrimSpace(cfg.Group)
+	cfg.PrivateKeyPath = strings.TrimSpace(cfg.PrivateKeyPath)
+	cfg.Domain = strings.TrimSpace(cfg.Domain)
+	cfg.SSHTunnelConnID = strings.TrimSpace(cfg.SSHTunnelConnID)
+	cfg.SSHTunnelHost = strings.TrimSpace(cfg.SSHTunnelHost)
+	cfg.SSHTunnelUser = strings.TrimSpace(cfg.SSHTunnelUser)
+	cfg.SSHTunnelKeyPath = strings.TrimSpace(cfg.SSHTunnelKeyPath)
+
+	if cfg.Protocol == "" {
+		cfg.Protocol = models.ProtocolSSH
+	}
+	if cfg.Port <= 0 || cfg.Port > 65535 {
+		cfg.Port = defaultPortForProtocol(cfg.Protocol)
+	}
+	if cfg.SSHTunnelPort < 0 || cfg.SSHTunnelPort > 65535 {
+		cfg.SSHTunnelPort = 22
+	}
+	if cfg.Name == "" {
+		if cfg.Username != "" {
+			cfg.Name = fmt.Sprintf("%s@%s", cfg.Username, cfg.Host)
+		} else {
+			cfg.Name = fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+		}
+	}
+	if cfg.Group == "" {
+		cfg.Group = defaultGroup
+	}
+	if cfg.AuthType == "" {
+		cfg.AuthType = models.AuthPassword
+	}
+}
+
+func (s *Store) defaultGroupNameLocked() string {
+	if s.language == "en" {
+		return "Default"
+	}
+	return "默认分组"
+}
+
 func (s *Store) load() error {
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {
@@ -174,8 +255,7 @@ func (s *Store) load() error {
 	}
 	next := make(map[string]models.ConnectionConfig, len(list))
 	for _, c := range list {
-		c.Password = s.decrypt(c.Password)
-		c.Passphrase = s.decrypt(c.Passphrase)
+		s.decryptSensitiveFields(&c)
 		next[c.ID] = c
 	}
 	s.items = next
@@ -194,6 +274,12 @@ func (s *Store) persistLocked() error {
 			return err
 		}
 		if cp.Passphrase, err = encryptWithKey(s.key, cp.Passphrase); err != nil {
+			return err
+		}
+		if cp.SSHTunnelPass, err = encryptWithKey(s.key, cp.SSHTunnelPass); err != nil {
+			return err
+		}
+		if cp.SSHTunnelPassphrase, err = encryptWithKey(s.key, cp.SSHTunnelPassphrase); err != nil {
 			return err
 		}
 		list = append(list, cp)
@@ -216,28 +302,61 @@ func (s *Store) persistLocked() error {
 }
 
 func (s *Store) saveBootstrapLocked() error {
-	raw, err := json.MarshalIndent(bootstrapConfig{DataDir: s.dataDir}, "", "  ")
+	raw, err := json.MarshalIndent(bootstrapConfig{
+		DataDir:  s.dataDir,
+		Language: s.language,
+	}, "", "  ")
 	if err != nil {
 		return err
+	}
+	tmpPath := s.bootstrapFile + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0o600); err == nil {
+		if err := os.Rename(tmpPath, s.bootstrapFile); err == nil {
+			return nil
+		}
 	}
 	return os.WriteFile(s.bootstrapFile, raw, 0o600)
 }
 
-// GetSettings returns the current active data/cache directory configuration.
-func (s *Store) GetSettings() models.AppSettings {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *Store) settingsLocked() models.AppSettings {
 	return models.AppSettings{
 		DataDir:         s.dataDir,
 		DefaultDataDir:  s.defaultDataDir,
 		CacheDir:        s.cacheDir,
 		ConnectionsFile: s.filePath,
+		Language:        s.language,
 	}
 }
 
+// GetLanguage returns the persisted UI language ("zh" or "en").
+func (s *Store) GetLanguage() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.language == "" {
+		return "zh"
+	}
+	return s.language
+}
+
+// SetLanguage updates and persists the UI language ("zh" or "en").
+func (s *Store) SetLanguage(lang string) (models.AppSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.language = normalizeLanguage(lang)
+	if err := s.saveBootstrapLocked(); err != nil {
+		return s.settingsLocked(), fmt.Errorf("保存界面语言设置失败: %w", err)
+	}
+	return s.settingsLocked(), nil
+}
+
+// GetSettings returns the current active data/cache directory and language configuration.
+func (s *Store) GetSettings() models.AppSettings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.settingsLocked()
+}
+
 // SetDataDir switches the data and cache storage directory to newDir.
-// If migrate is true, current connections are saved to the new directory;
-// otherwise, connections are loaded from the new directory (if present).
 func (s *Store) SetDataDir(newDir string, migrate bool) (models.AppSettings, error) {
 	cleaned := filepath.Clean(strings.TrimSpace(newDir))
 	if cleaned == "" || cleaned == "." {
@@ -272,12 +391,7 @@ func (s *Store) SetDataDir(newDir string, migrate bool) (models.AppSettings, err
 		}
 	}
 
-	return models.AppSettings{
-		DataDir:         s.dataDir,
-		DefaultDataDir:  s.defaultDataDir,
-		CacheDir:        s.cacheDir,
-		ConnectionsFile: s.filePath,
-	}, nil
+	return s.settingsLocked(), nil
 }
 
 // ResetDataDir restores the data/cache directory to the default OS AppData folder.
@@ -295,7 +409,7 @@ func (s *Store) ExportToFile(filePath string) (int, error) {
 	}
 	list := s.List()
 	env := exportEnvelope{
-		Version:     "1.0",
+		Version:     "1.2",
 		ExportedAt:  time.Now().Format(time.RFC3339),
 		Connections: list,
 	}
@@ -338,31 +452,17 @@ func (s *Store) ImportFromFile(filePath string, mode string) (models.ImportResul
 	}
 
 	now := time.Now().Format(time.RFC3339)
+	defaultGroup := s.defaultGroupNameLocked()
 	var res models.ImportResult
 	for _, cfg := range incoming {
 		if strings.TrimSpace(cfg.Host) == "" {
 			res.Skipped++
 			continue
 		}
-		if cfg.Protocol == "" {
-			cfg.Protocol = models.ProtocolSSH
-		}
-		if cfg.Port <= 0 {
-			if cfg.Protocol == models.ProtocolSSH {
-				cfg.Port = 22
-			} else {
-				cfg.Port = 21
-			}
-		}
-		if strings.TrimSpace(cfg.Name) == "" {
-			cfg.Name = fmt.Sprintf("%s@%s", cfg.Username, cfg.Host)
-		}
-		if strings.TrimSpace(cfg.Group) == "" {
-			cfg.Group = "默认分组"
-		}
-		if cfg.AuthType == "" {
-			cfg.AuthType = models.AuthPassword
-		}
+		// Decrypt if importing directly from a raw encrypted connections.json backup
+		s.decryptSensitiveFields(&cfg)
+		sanitizeConnectionFields(&cfg, defaultGroup)
+
 		if cfg.ID == "" {
 			cfg.ID = uuid.NewString()
 		}
@@ -417,28 +517,11 @@ func (s *Store) Save(cfg models.ConnectionConfig) (models.ConnectionConfig, erro
 	if strings.TrimSpace(cfg.Host) == "" {
 		return models.ConnectionConfig{}, errors.New("主机地址不能为空")
 	}
-	if cfg.Protocol == "" {
-		cfg.Protocol = models.ProtocolSSH
-	}
-	if cfg.Port <= 0 {
-		if cfg.Protocol == models.ProtocolSSH {
-			cfg.Port = 22
-		} else {
-			cfg.Port = 21
-		}
-	}
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = fmt.Sprintf("%s@%s", cfg.Username, cfg.Host)
-	}
-	if strings.TrimSpace(cfg.Group) == "" {
-		cfg.Group = "默认分组"
-	}
-	if cfg.AuthType == "" {
-		cfg.AuthType = models.AuthPassword
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	sanitizeConnectionFields(&cfg, s.defaultGroupNameLocked())
 
 	now := time.Now().Format(time.RFC3339)
 	if cfg.ID == "" {
@@ -477,6 +560,10 @@ func (s *Store) Duplicate(id string) (models.ConnectionConfig, error) {
 		return models.ConnectionConfig{}, errors.New("未找到指定的连接配置")
 	}
 	orig.ID = ""
-	orig.Name = orig.Name + " (副本)"
+	if s.GetLanguage() == "en" {
+		orig.Name = orig.Name + " (Copy)"
+	} else {
+		orig.Name = orig.Name + " (副本)"
+	}
 	return s.Save(orig)
 }

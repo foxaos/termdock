@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ScreenAPI } from '../api/wailsBridge';
+import { useI18n } from '../i18n/I18nContext';
 import type { ScreenInstallResult, ScreenOverview, ScreenSession } from '../types';
 
 interface ScreenViewProps {
@@ -32,12 +33,14 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
   onAttachScreen,
   onDetachedScreen,
 }) => {
+  const { t, trMsg } = useI18n();
   const [overview, setOverview] = useState<ScreenOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installResult, setInstallResult] = useState<ScreenInstallResult | null>(null);
   const [showInstallLog, setShowInstallLog] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [opError, setOpError] = useState('');
   const [stateFilter, setStateFilter] = useState<'all' | 'attached' | 'detached' | 'dead'>('all');
   const [keyword, setKeyword] = useState('');
 
@@ -58,7 +61,6 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
     error: string;
   }>({ open: false, target: null, command: '', sending: false, error: '' });
 
-  // Prevent repeated automatic install loops if auto-install fails once
   const autoInstallAttemptedRef = useRef(false);
 
   const runInstall = useCallback(async () => {
@@ -90,7 +92,12 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       try {
         const data = await ScreenAPI.getOverview(sessionId);
         setOverview(data);
-        if (!data.installed && !data.error && allowAutoInstall && !autoInstallAttemptedRef.current) {
+        if (
+          !data.installed &&
+          !data.error &&
+          allowAutoInstall &&
+          !autoInstallAttemptedRef.current
+        ) {
           autoInstallAttemptedRef.current = true;
           setLoading(false);
           await runInstall();
@@ -117,6 +124,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
   useEffect(() => {
     autoInstallAttemptedRef.current = false;
     setInstallResult(null);
+    setOpError('');
   }, [sessionId]);
 
   useEffect(() => {
@@ -124,6 +132,20 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       loadOverview(true);
     }
   }, [active, loadOverview]);
+
+  useEffect(() => {
+    if (!createOpen && !sendModal.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (createOpen && !creating) setCreateOpen(false);
+        if (sendModal.open && !sendModal.sending) {
+          setSendModal({ open: false, target: null, command: '', sending: false, error: '' });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, creating, sendModal.open, sendModal.sending]);
 
   const filteredSessions = useMemo(() => {
     const list = overview?.sessions || [];
@@ -154,16 +176,20 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
         await loadOverview(false);
       }
     } catch (err) {
-      setCreateError(err instanceof Error ? err.message : String(err));
+      setCreateError(trMsg(err instanceof Error ? err.message : String(err)));
     } finally {
       setCreating(false);
     }
   };
 
   const handleDelete = async (s: ScreenSession) => {
-    const label = s.state === 'dead' ? '清理失效会话' : '强制终止并删除窗口';
-    if (!window.confirm(`确定要${label} "${s.name}" (${s.fullId}) 吗？`)) return;
+    const confirmText =
+      s.state === 'dead'
+        ? t.screen.confirmWipeOne(s.name, s.fullId)
+        : t.screen.confirmKillOne(s.name, s.fullId);
+    if (!window.confirm(confirmText)) return;
     setBusyId(s.fullId);
+    setOpError('');
     try {
       await ScreenAPI.deleteSession(sessionId, s.fullId);
       if (attachedScreenId === s.fullId) {
@@ -171,7 +197,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       }
       await loadOverview(false);
     } catch (err) {
-      window.alert(`删除失败: ${err instanceof Error ? err.message : String(err)}`);
+      setOpError(t.screen.errDeleteFailed(trMsg(err instanceof Error ? err.message : String(err))));
     } finally {
       setBusyId(null);
     }
@@ -179,6 +205,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
 
   const handleDetach = async (s: ScreenSession) => {
     setBusyId(s.fullId);
+    setOpError('');
     try {
       await ScreenAPI.detachSession(sessionId, s.fullId);
       if (attachedScreenId === s.fullId) {
@@ -186,7 +213,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       }
       await loadOverview(false);
     } catch (err) {
-      window.alert(`分离失败: ${err instanceof Error ? err.message : String(err)}`);
+      setOpError(t.screen.errDetachFailed(trMsg(err instanceof Error ? err.message : String(err))));
     } finally {
       setBusyId(null);
     }
@@ -194,11 +221,12 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
 
   const handleWipeDead = async () => {
     setLoading(true);
+    setOpError('');
     try {
       await ScreenAPI.wipeDead(sessionId);
       await loadOverview(false);
     } catch (err) {
-      window.alert(`清理失效会话失败: ${err instanceof Error ? err.message : String(err)}`);
+      setOpError(t.screen.errWipeFailed(trMsg(err instanceof Error ? err.message : String(err))));
     } finally {
       setLoading(false);
     }
@@ -215,7 +243,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       setSendModal((prev) => ({
         ...prev,
         sending: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: trMsg(err instanceof Error ? err.message : String(err)),
       }));
     }
   };
@@ -224,24 +252,24 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
     if (s.state === 'attached') {
       return {
         cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40',
-        label: s.isMulti ? '当前活动 (Multi)' : '当前活动 (Attached)',
+        label: s.isMulti ? t.screen.badgeAttachedMulti : t.screen.badgeAttached,
       };
     }
     if (s.state === 'detached') {
       return {
         cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
-        label: '后台挂起 (Detached)',
+        label: t.screen.badgeDetached,
       };
     }
     if (s.state === 'dead') {
       return {
         cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-        label: '已失效 (Dead)',
+        label: t.screen.badgeDead,
       };
     }
     return {
       cls: 'bg-slate-700/50 text-slate-300 border-slate-600/50',
-      label: s.rawStatus || '未知',
+      label: s.rawStatus || t.common.unknown,
     };
   };
 
@@ -251,7 +279,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Layers className="h-4 w-4 text-sky-400" />
-          <h2 className="text-sm font-semibold text-slate-100">Screen 窗口管理</h2>
+          <h2 className="text-sm font-semibold text-slate-100">{t.screen.title}</h2>
           {overview?.installed && overview.version && (
             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[11px] text-sky-300">
               {overview.version}
@@ -266,7 +294,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
               className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              清理失效 ({overview.deadCount})
+              {t.screen.wipeDeadBtn(overview.deadCount)}
             </button>
           )}
           {overview?.installed && (
@@ -278,7 +306,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
               className="flex items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500"
             >
               <Plus className="h-3.5 w-3.5" />
-              新建窗口
+              {t.screen.newWindowBtn}
             </button>
           )}
           <button
@@ -287,42 +315,54 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            刷新列表
+            {t.screen.refreshBtn}
           </button>
         </div>
       </div>
+
+      {opError && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-rose-200">
+          <span>{opError}</span>
+          <button onClick={() => setOpError('')} className="text-rose-400 hover:text-rose-200">
+            {t.common.close}
+          </button>
+        </div>
+      )}
 
       {/* Auto-install progress banner */}
       {installing && (
         <div className="mb-4 flex items-center gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-sky-200">
           <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
           <div>
-            <div className="font-medium">检测到远程服务器未安装 screen，正在自动安装...</div>
-            <div className="mt-0.5 text-[11px] text-sky-300/80">
-              系统将自动识别包管理器（apt / dnf / yum / apk / pacman / zypper）并完成安装，请稍候。
-            </div>
+            <div className="font-medium">{t.screen.autoInstallingTitle}</div>
+            <div className="mt-0.5 text-[11px] text-sky-300/80">{t.screen.autoInstallingDesc}</div>
           </div>
         </div>
       )}
 
       {/* Install result banner */}
-      {!installing && installResult && installResult.installed && !installResult.alreadyPresent && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-emerald-200">
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>
-              已通过 <span className="font-mono font-semibold">{installResult.packageManager}</span>{' '}
-              自动安装 screen（{installResult.version || '已就绪'}）
-            </span>
+      {!installing &&
+        installResult &&
+        installResult.installed &&
+        !installResult.alreadyPresent && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-emerald-200">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                {t.screen.installedBanner(
+                  installResult.packageManager,
+                  installResult.version
+                )}
+              </span>
+            </div>
+            <button
+              onClick={() => setInstallResult(null)}
+              className="rounded p-1 text-emerald-300/70 hover:bg-emerald-500/20 hover:text-emerald-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
-          <button
-            onClick={() => setInstallResult(null)}
-            className="rounded p-1 text-emerald-300/70 hover:bg-emerald-500/20 hover:text-emerald-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+        )}
 
       {/* Install failure or not installed banner */}
       {!installing && overview && !overview.installed && (
@@ -331,11 +371,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
               <div>
-                <div className="font-semibold text-amber-100">远程服务器尚未安装 screen</div>
+                <div className="font-semibold text-amber-100">{t.screen.notInstalledTitle}</div>
                 <div className="mt-1 text-[11px] text-amber-200/90">
-                  {installResult?.error ||
-                    overview.error ||
-                    '点击右侧按钮可自动检测包管理器并安装 screen。'}
+                  {trMsg(installResult?.error) ||
+                    trMsg(overview.error) ||
+                    t.screen.notInstalledDesc}
                 </div>
               </div>
             </div>
@@ -345,7 +385,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   onClick={() => setShowInstallLog((v) => !v)}
                   className="rounded-md border border-amber-500/40 bg-slate-900/60 px-2.5 py-1.5 text-[11px] text-amber-200 hover:bg-slate-800"
                 >
-                  {showInstallLog ? '隐藏安装日志' : '查看安装日志'}
+                  {showInstallLog ? t.screen.hideInstallLog : t.screen.showInstallLog}
                 </button>
               )}
               <button
@@ -353,7 +393,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                 className="flex items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 font-medium text-slate-950 hover:bg-amber-400"
               >
                 <Download className="h-3.5 w-3.5" />
-                {installResult ? '重试自动安装' : '自动安装 screen'}
+                {installResult ? t.screen.retryInstallBtn : t.screen.autoInstallBtn}
               </button>
             </div>
           </div>
@@ -368,7 +408,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       {/* General error banner */}
       {overview?.installed && overview.error && (
         <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-rose-200">
-          {overview.error}
+          {trMsg(overview.error)}
         </div>
       )}
 
@@ -376,26 +416,26 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
       {overview?.installed && (
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">窗口总数</div>
+            <div className="text-slate-400">{t.screen.kpiTotal}</div>
             <div className="mt-1 font-mono text-xl font-bold text-slate-100">{overview.total}</div>
           </div>
           <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
             <div className="flex items-center gap-1.5 text-emerald-300/90">
               <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              当前活动 (Attached)
+              {t.screen.kpiAttached}
             </div>
             <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
               {overview.attachedCount}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">后台挂起 (Detached)</div>
+            <div className="text-slate-400">{t.screen.kpiDetached}</div>
             <div className="mt-1 font-mono text-xl font-bold text-sky-400">
               {overview.detachedCount}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">已失效 (Dead)</div>
+            <div className="text-slate-400">{t.screen.kpiDead}</div>
             <div className="mt-1 font-mono text-xl font-bold text-slate-300">
               {overview.deadCount}
             </div>
@@ -409,10 +449,10 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
           <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1 text-[11px]">
             {(
               [
-                { id: 'all', label: `全部 (${overview.total})` },
-                { id: 'attached', label: `当前活动 (${overview.attachedCount})` },
-                { id: 'detached', label: `后台挂起 (${overview.detachedCount})` },
-                { id: 'dead', label: `已失效 (${overview.deadCount})` },
+                { id: 'all', label: t.screen.filterAll(overview.total) },
+                { id: 'attached', label: t.screen.filterAttached(overview.attachedCount) },
+                { id: 'detached', label: t.screen.filterDetached(overview.detachedCount) },
+                { id: 'dead', label: t.screen.filterDead(overview.deadCount) },
               ] as const
             ).map((s) => (
               <button
@@ -435,7 +475,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索窗口名称 / PID..."
+              placeholder={t.screen.searchPlaceholder}
               className="w-full rounded-md border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-2.5 text-slate-200 outline-none focus:border-sky-500"
             />
           </div>
@@ -447,11 +487,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
         <table className="w-full border-collapse text-left">
           <thead className="sticky top-0 z-10 bg-slate-900 text-[11px] text-slate-400">
             <tr className="border-b border-slate-800">
-              <th className="px-4 py-2.5 font-medium">窗口名称 / 会话 ID</th>
-              <th className="px-3 py-2.5 font-medium">状态</th>
-              <th className="px-3 py-2.5 font-medium">内部子窗口</th>
-              <th className="px-3 py-2.5 font-medium">创建时间</th>
-              <th className="px-4 py-2.5 text-right font-medium">操作</th>
+              <th className="px-4 py-2.5 font-medium">{t.screen.colNameId}</th>
+              <th className="px-3 py-2.5 font-medium">{t.screen.colState}</th>
+              <th className="px-3 py-2.5 font-medium">{t.screen.colWindows}</th>
+              <th className="px-3 py-2.5 font-medium">{t.screen.colCreated}</th>
+              <th className="px-4 py-2.5 text-right font-medium">{t.screen.colActions}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60">
@@ -473,7 +513,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                       {s.isActive ? (
                         <span
                           className="relative flex h-2.5 w-2.5 shrink-0"
-                          title="当前活动窗口"
+                          title={t.screen.activeDotTitle}
                         >
                           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
                           <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
@@ -484,12 +524,13 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                       <span className="font-medium text-slate-100">{s.name}</span>
                       {isCurrentTerminal && (
                         <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 ring-1 ring-emerald-500/40">
-                          当前终端
+                          {t.screen.currentTerminalBadge}
                         </span>
                       )}
                     </div>
                     <div className="mt-0.5 pl-4 font-mono text-[11px] text-slate-500">
-                      PID: {s.pid} · {s.fullId}
+                      {s.pid ? `PID: ${s.pid} · ` : ''}
+                      {s.fullId}
                     </div>
                   </td>
 
@@ -512,7 +553,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                                 ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
                                 : 'bg-slate-800 text-slate-400'
                             }`}
-                            title={w.active ? '当前活动子窗口' : '后台子窗口'}
+                            title={w.active ? t.screen.subWinActive : t.screen.subWinBg}
                           >
                             {w.index}:{w.title}
                             {w.active ? ' *' : ''}
@@ -536,20 +577,22 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                           onClick={() => onAttachScreen(s)}
                           title={
                             isCurrentTerminal
-                              ? '切换到终端查看此窗口'
-                              : '进入并连接此 Screen 窗口 (screen -dr)'
+                              ? t.screen.viewTerminalTitle
+                              : t.screen.attachWindowTitle
                           }
                           className="flex items-center gap-1 rounded bg-sky-600/20 px-2 py-1 text-[11px] font-medium text-sky-300 hover:bg-sky-600/35 disabled:opacity-40"
                         >
                           <ExternalLink className="h-3 w-3" />
-                          {isCurrentTerminal ? '查看终端' : '进入窗口'}
+                          {isCurrentTerminal
+                            ? t.screen.viewTerminalBtn
+                            : t.screen.attachWindowBtn}
                         </button>
                       )}
                       {s.state === 'attached' && (
                         <button
                           disabled={isBusy}
                           onClick={() => handleDetach(s)}
-                          title="分离窗口（保留后台运行）"
+                          title={t.screen.detachTitle}
                           className="rounded p-1.5 text-amber-400 hover:bg-amber-500/20 disabled:opacity-40"
                         >
                           <Unlink className="h-3.5 w-3.5" />
@@ -567,7 +610,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                               error: '',
                             })
                           }
-                          title="向此窗口发送命令"
+                          title={t.screen.sendCmdTitle}
                           className="rounded p-1.5 text-slate-300 hover:bg-slate-700 disabled:opacity-40"
                         >
                           <Send className="h-3.5 w-3.5" />
@@ -576,7 +619,11 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                       <button
                         disabled={isBusy}
                         onClick={() => handleDelete(s)}
-                        title={s.state === 'dead' ? '清理失效会话' : '删除/终止窗口'}
+                        title={
+                          s.state === 'dead'
+                            ? t.screen.wipeDeadTitle
+                            : t.screen.deleteWindowTitle
+                        }
                         className="rounded p-1.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-40"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -590,7 +637,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             {!loading && !installing && overview?.installed && filteredSessions.length === 0 && (
               <tr>
                 <td colSpan={5} className="py-16 text-center text-slate-500">
-                  <div>当前没有符合条件的 Screen 窗口</div>
+                  <div>{t.screen.emptySessions}</div>
                   {overview.total === 0 && (
                     <button
                       onClick={() => {
@@ -600,7 +647,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                       className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-sky-600/20 px-3 py-1.5 text-sky-300 hover:bg-sky-600/30"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      创建第一个 Screen 窗口
+                      {t.screen.createFirstBtn}
                     </button>
                   )}
                 </td>
@@ -617,7 +664,9 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
               <div className="flex items-center gap-2">
                 <Plus className="h-4 w-4 text-sky-400" />
-                <span className="text-sm font-semibold text-slate-100">新建 Screen 窗口</span>
+                <span className="text-sm font-semibold text-slate-100">
+                  {t.screen.createModalTitle}
+                </span>
               </div>
               <button
                 onClick={() => setCreateOpen(false)}
@@ -629,26 +678,28 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             <form onSubmit={handleCreate} className="space-y-3.5 p-4">
               <div>
                 <label className="mb-1 block text-[11px] text-slate-300">
-                  窗口名称 <span className="text-slate-500">（留空则自动生成）</span>
+                  {t.screen.createNameLabel}{' '}
+                  <span className="text-slate-500">{t.screen.createNameHint}</span>
                 </label>
                 <input
                   type="text"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="例如：web-server、train-job"
+                  placeholder={t.screen.createNamePlaceholder}
                   autoFocus
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-slate-300">
-                  初始启动命令 <span className="text-slate-500">（可选，留空启动默认 Shell）</span>
+                  {t.screen.createCmdLabel}{' '}
+                  <span className="text-slate-500">{t.screen.createCmdHint}</span>
                 </label>
                 <input
                   type="text"
                   value={newCmd}
                   onChange={(e) => setNewCmd(e.target.value)}
-                  placeholder="例如：tail -f /var/log/syslog 或 python3 app.py"
+                  placeholder={t.screen.createCmdPlaceholder}
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
@@ -659,7 +710,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   onChange={(e) => setAttachAfterCreate(e.target.checked)}
                   className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 accent-sky-500"
                 />
-                <span>创建后立即进入终端连接此窗口</span>
+                <span>{t.screen.attachAfterCreate}</span>
               </label>
 
               {createError && (
@@ -674,7 +725,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   onClick={() => setCreateOpen(false)}
                   className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-300 hover:bg-slate-700"
                 >
-                  取消
+                  {t.common.cancel}
                 </button>
                 <button
                   type="submit"
@@ -682,7 +733,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   className="flex items-center gap-1.5 rounded-md bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                 >
                   {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  创建窗口
+                  {t.screen.createSubmitBtn}
                 </button>
               </div>
             </form>
@@ -698,12 +749,18 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
               <div className="flex items-center gap-2">
                 <Send className="h-4 w-4 text-sky-400" />
                 <span className="text-sm font-semibold text-slate-100">
-                  发送命令到窗口：{sendModal.target.name}
+                  {t.screen.sendModalTitle(sendModal.target.name)}
                 </span>
               </div>
               <button
                 onClick={() =>
-                  setSendModal({ open: false, target: null, command: '', sending: false, error: '' })
+                  setSendModal({
+                    open: false,
+                    target: null,
+                    command: '',
+                    sending: false,
+                    error: '',
+                  })
                 }
                 className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
@@ -713,13 +770,15 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
             <form onSubmit={handleSendCommand} className="space-y-3 p-4">
               <div>
                 <label className="mb-1 block text-[11px] text-slate-300">
-                  要执行的命令（将自动附加回车执行）
+                  {t.screen.sendCmdLabel}
                 </label>
                 <input
                   type="text"
                   value={sendModal.command}
-                  onChange={(e) => setSendModal((prev) => ({ ...prev, command: e.target.value }))}
-                  placeholder="例如：ls -la"
+                  onChange={(e) =>
+                    setSendModal((prev) => ({ ...prev, command: e.target.value }))
+                  }
+                  placeholder={t.screen.sendCmdPlaceholder}
                   autoFocus
                   className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 outline-none focus:border-sky-500"
                 />
@@ -743,7 +802,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   }
                   className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-300 hover:bg-slate-700"
                 >
-                  取消
+                  {t.common.cancel}
                 </button>
                 <button
                   type="submit"
@@ -751,7 +810,7 @@ export const ScreenView: React.FC<ScreenViewProps> = ({
                   className="flex items-center gap-1.5 rounded-md bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
                 >
                   {sendModal.sending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  发送执行
+                  {t.screen.sendSubmitBtn}
                 </button>
               </div>
             </form>

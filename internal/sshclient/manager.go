@@ -57,12 +57,19 @@ func NewManager(onOutput OutputHandler, onClose CloseHandler) *Manager {
 func DialSSH(cfg models.ConnectionConfig) (*ssh.Client, error) {
 	var authMethods []ssh.AuthMethod
 
+	host := strings.TrimSpace(cfg.Host)
+	if host == "" {
+		return nil, errors.New("主机地址不能为空")
+	}
+	user := strings.TrimSpace(cfg.Username)
+	keyPath := strings.TrimSpace(cfg.PrivateKeyPath)
+
 	switch cfg.AuthType {
 	case models.AuthPrivateKey:
-		if cfg.PrivateKeyPath == "" {
+		if keyPath == "" {
 			return nil, errors.New("请选择 SSH 私钥文件")
 		}
-		keyBytes, err := os.ReadFile(cfg.PrivateKeyPath)
+		keyBytes, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, fmt.Errorf("读取私钥文件失败: %w", err)
 		}
@@ -79,7 +86,7 @@ func DialSSH(cfg models.ConnectionConfig) (*ssh.Client, error) {
 	default:
 		authMethods = append(authMethods, ssh.Password(cfg.Password))
 		authMethods = append(authMethods, ssh.KeyboardInteractive(
-			func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+			func(_, _ string, questions []string, _ []bool) ([]string, error) {
 				answers := make([]string, len(questions))
 				for i := range questions {
 					answers[i] = cfg.Password
@@ -90,13 +97,17 @@ func DialSSH(cfg models.ConnectionConfig) (*ssh.Client, error) {
 	}
 
 	sshCfg := &ssh.ClientConfig{
-		User:            cfg.Username,
+		User:            user,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         15 * time.Second,
 	}
 
-	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
+	port := cfg.Port
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	client, err := ssh.Dial("tcp", addr, sshCfg)
 	if err != nil {
 		return nil, fmt.Errorf("SSH 连接失败 (%s): %w", addr, err)
@@ -160,15 +171,20 @@ func (m *Manager) Connect(cfg models.ConnectionConfig, cols, rows int) (models.S
 		return models.SessionInfo{}, fmt.Errorf("启动远程 Shell 失败: %w", err)
 	}
 
+	port := cfg.Port
+	if port <= 0 || port > 65535 {
+		port = 22
+	}
+
 	sessionID := uuid.NewString()
 	info := models.SessionInfo{
 		SessionID:    sessionID,
 		ConnectionID: cfg.ID,
 		Name:         cfg.Name,
 		Protocol:     models.ProtocolSSH,
-		Host:         cfg.Host,
-		Port:         cfg.Port,
-		Username:     cfg.Username,
+		Host:         strings.TrimSpace(cfg.Host),
+		Port:         port,
+		Username:     strings.TrimSpace(cfg.Username),
 		Status:       "connected",
 		ConnectedAt:  time.Now().Format(time.RFC3339),
 	}
@@ -194,6 +210,16 @@ func (m *Manager) Connect(cfg models.ConnectionConfig, cols, rows int) (models.S
 	return info, nil
 }
 
+// CloneSession duplicates an active SSH terminal session into a brand-new independent PTY tab
+// (MobaXterm-style "Duplicate tab"), reusing the active session's credentials safely.
+func (m *Manager) CloneSession(sourceSessionID string, cols, rows int) (models.SessionInfo, error) {
+	srcSess, err := m.GetSession(sourceSessionID)
+	if err != nil {
+		return models.SessionInfo{}, err
+	}
+	return m.Connect(srcSess.Config, cols, rows)
+}
+
 func (m *Manager) pipeStream(sessionID string, r io.Reader) {
 	buf := make([]byte, 8192)
 	for {
@@ -208,6 +234,22 @@ func (m *Manager) pipeStream(sessionID string, r io.Reader) {
 	}
 }
 
+func sendKeepaliveWithTimeout(client *ssh.Client, timeout time.Duration) error {
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		errCh <- err
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-errCh:
+		return err
+	case <-timer.C:
+		return errors.New("keepalive timeout")
+	}
+}
+
 func (m *Manager) keepaliveLoop(sessionID string, sess *Session) {
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
@@ -216,9 +258,8 @@ func (m *Manager) keepaliveLoop(sessionID string, sess *Session) {
 		case <-sess.stopKeep:
 			return
 		case <-ticker.C:
-			_, _, err := sess.Client.SendRequest("keepalive@openssh.com", true, nil)
-			if err != nil {
-				_ = m.Disconnect(sessionID)
+			if err := sendKeepaliveWithTimeout(sess.Client, 10*time.Second); err != nil {
+				m.closeSession(sessionID, sess, "SSH 保活检测超时，连接已断开", true)
 				return
 			}
 		}
@@ -231,20 +272,31 @@ func (m *Manager) waitSession(sessionID string, sess *Session) {
 	if err != nil {
 		reason = err.Error()
 	}
+	m.closeSession(sessionID, sess, reason, true)
+}
+
+func (m *Manager) closeSession(sessionID string, sess *Session, reason string, notify bool) {
 	sess.mu.Lock()
 	alreadyClosed := sess.closed
-	sess.closed = true
+	if !alreadyClosed {
+		sess.closed = true
+		close(sess.stopKeep)
+	}
 	sess.mu.Unlock()
 
-	if !alreadyClosed {
-		close(sess.stopKeep)
-		_ = sess.Client.Close()
-		m.mu.Lock()
-		delete(m.sessions, sessionID)
-		m.mu.Unlock()
-		if m.onClose != nil {
-			m.onClose(sessionID, reason)
-		}
+	if alreadyClosed {
+		return
+	}
+
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	m.mu.Unlock()
+
+	_ = sess.ShellSess.Close()
+	_ = sess.Client.Close()
+
+	if notify && m.onClose != nil {
+		m.onClose(sessionID, reason)
 	}
 }
 
@@ -261,6 +313,54 @@ func (m *Manager) WriteInput(sessionID string, data string) error {
 	}
 	_, err = sess.Stdin.Write([]byte(data))
 	return err
+}
+
+// BroadcastInput concurrently writes input/command data to multiple SSH sessions
+// (MobaXterm MultiExec / Multi-terminal broadcast).
+func (m *Manager) BroadcastInput(sessionIDs []string, data string) []models.BroadcastResult {
+	seen := make(map[string]struct{}, len(sessionIDs))
+	unique := make([]string, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
+	}
+
+	results := make([]models.BroadcastResult, len(unique))
+	if len(unique) == 0 || data == "" {
+		for i, id := range unique {
+			results[i] = models.BroadcastResult{SessionID: id, Success: true}
+		}
+		return results
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(len(unique))
+	for i, sid := range unique {
+		go func(idx int, targetID string) {
+			defer wg.Done()
+			err := m.WriteInput(targetID, data)
+			if err != nil {
+				results[idx] = models.BroadcastResult{
+					SessionID: targetID,
+					Success:   false,
+					Error:     err.Error(),
+				}
+			} else {
+				results[idx] = models.BroadcastResult{
+					SessionID: targetID,
+					Success:   true,
+				}
+			}
+		}(i, sid)
+	}
+	wg.Wait()
+	return results
 }
 
 // Resize updates the remote PTY window size.
@@ -341,39 +441,26 @@ func (m *Manager) GetSession(sessionID string) (*Session, error) {
 	return sess, nil
 }
 
-// Disconnect terminates an active SSH session.
+// Disconnect terminates an active SSH session initiated by the user.
 func (m *Manager) Disconnect(sessionID string) error {
-	m.mu.Lock()
+	m.mu.RLock()
 	sess, ok := m.sessions[sessionID]
-	if ok {
-		delete(m.sessions, sessionID)
-	}
-	m.mu.Unlock()
-
+	m.mu.RUnlock()
 	if !ok {
 		return nil
 	}
-
-	sess.mu.Lock()
-	if !sess.closed {
-		sess.closed = true
-		close(sess.stopKeep)
-	}
-	sess.mu.Unlock()
-
-	_ = sess.ShellSess.Close()
-	_ = sess.Client.Close()
+	m.closeSession(sessionID, sess, "用户主动断开连接", false)
 	return nil
 }
 
 // CloseAll disconnects all active SSH sessions on application exit.
 func (m *Manager) CloseAll() {
-	m.mu.Lock()
+	m.mu.RLock()
 	ids := make([]string, 0, len(m.sessions))
 	for id := range m.sessions {
 		ids = append(ids, id)
 	}
-	m.mu.Unlock()
+	m.mu.RUnlock()
 
 	for _, id := range ids {
 		_ = m.Disconnect(id)

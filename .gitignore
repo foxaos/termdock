@@ -5,5 +5,4 @@ frontend/dist/*
 *.exe
 .DS_Store
 zip/
-frontend/package-lock.json
 .workbuddy/

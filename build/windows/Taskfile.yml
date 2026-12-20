@@ -5,22 +5,23 @@ includes:
 
 tasks:
   build:
-    summary: 构建 Windows 应用（开发模式不重复构建前端）
+    summary: 构建 Windows 纯 GUI 应用（全程启用 -H windowsgui，不弹出命令行终端）
     deps:
       - task: common:go:mod:tidy
     cmds:
-      - '{{if eq .PRODUCTION "true"}}go build -tags production -ldflags "-w -s -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{else}}go build -gcflags=all="-l" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{end}}'
+      - '{{if eq .DEV "true"}}go build -gcflags=all="-l" -ldflags "-H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{else}}go build -tags production -trimpath -ldflags "-w -s -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .{{end}}'
     env:
       GOOS: windows
       GOARCH: '{{.ARCH | default ARCH}}'
 
   package:
-    summary: 构建 Windows 生产发布版本（含前端编译）
+    summary: 构建 Windows 生产发布版本（含前端编译与纯 GUI 无终端构建）
     deps:
       - task: common:build:frontend
     cmds:
       - task: build
         vars:
+          DEV: "false"
           PRODUCTION: "true"
 
   run:

@@ -4,12 +4,14 @@ import {
   Download,
   FolderCog,
   FolderSearch,
+  Languages,
   RotateCcw,
   Settings,
   Upload,
   X,
 } from 'lucide-react';
 import { AppAPI, ConnectionAPI } from '../api/wailsBridge';
+import { useI18n } from '../i18n/I18nContext';
 import type { AppSettings } from '../types';
 
 interface SettingsModalProps {
@@ -23,6 +25,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onConnectionsChanged,
 }) => {
+  const { lang, setLang, t, trMsg } = useI18n();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [dirInput, setDirInput] = useState('');
   const [migrate, setMigrate] = useState(true);
@@ -38,25 +41,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         setSettings(s);
         setDirInput(s.dataDir);
       })
-      .catch((e) => setNotice({ type: 'err', text: String(e) }));
-  }, [open]);
+      .catch((e) => setNotice({ type: 'err', text: trMsg(String(e)) }));
+  }, [open, trMsg]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
   const handlePickDir = async () => {
     try {
-      const picked = await AppAPI.pickDirectory('选择数据与缓存保存目录');
+      const picked = await AppAPI.pickDirectory(t.settingsModal.pickDirDialogTitle);
       if (picked) {
         setDirInput(picked);
       }
     } catch (e) {
-      setNotice({ type: 'err', text: String(e) });
+      setNotice({ type: 'err', text: trMsg(String(e)) });
     }
   };
 
   const handleSaveDir = async () => {
     if (!dirInput.trim()) {
-      setNotice({ type: 'err', text: '目录路径不能为空' });
+      setNotice({ type: 'err', text: t.settingsModal.errEmptyDir });
       return;
     }
     setBusy(true);
@@ -68,10 +82,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onConnectionsChanged();
       setNotice({
         type: 'ok',
-        text: `数据与缓存目录已切换至：${updated.dataDir}`,
+        text: t.settingsModal.noticeDirSaved(updated.dataDir),
       });
     } catch (e) {
-      setNotice({ type: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({
+        type: 'err',
+        text: trMsg(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       setBusy(false);
     }
@@ -87,10 +104,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onConnectionsChanged();
       setNotice({
         type: 'ok',
-        text: `已恢复默认数据目录：${updated.dataDir}`,
+        text: t.settingsModal.noticeDirReset(updated.dataDir),
       });
     } catch (e) {
-      setNotice({ type: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({
+        type: 'err',
+        text: trMsg(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       setBusy(false);
     }
@@ -106,10 +126,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const count = await ConnectionAPI.exportConnections(savePath);
       setNotice({
         type: 'ok',
-        text: `已成功导出 ${count} 条连接配置到：${savePath}`,
+        text: t.settingsModal.noticeExportOk(count, savePath),
       });
     } catch (e) {
-      setNotice({ type: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({
+        type: 'err',
+        text: trMsg(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       setBusy(false);
     }
@@ -123,7 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!filePath) return;
       if (
         importMode === 'replace' &&
-        !window.confirm('覆盖导入会清空当前所有连接配置，确定继续吗？')
+        !window.confirm(t.settingsModal.confirmReplace)
       ) {
         return;
       }
@@ -131,10 +154,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onConnectionsChanged();
       setNotice({
         type: 'ok',
-        text: `导入完成：新增 ${res.imported} 条、更新 ${res.updated} 条、跳过 ${res.skipped} 条（当前共 ${res.total} 条）`,
+        text: t.settingsModal.noticeImportOk(
+          res.imported,
+          res.updated,
+          res.skipped,
+          res.total
+        ),
       });
     } catch (e) {
-      setNotice({ type: 'err', text: e instanceof Error ? e.message : String(e) });
+      setNotice({
+        type: 'err',
+        text: trMsg(e instanceof Error ? e.message : String(e)),
+      });
     } finally {
       setBusy(false);
     }
@@ -142,12 +173,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+      <div className="flex max-h-[92vh] w-full max-w-xl flex-col rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Settings className="h-4 w-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-slate-100">数据缓存目录与连接导入/导出</h2>
+            <h2 className="text-sm font-semibold text-slate-100">{t.settingsModal.title}</h2>
           </div>
           <button
             onClick={onClose}
@@ -157,7 +188,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-5 p-5 text-xs">
+        <div className="space-y-4 overflow-y-auto p-5 text-xs">
           {notice && (
             <div
               className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 ${
@@ -171,15 +202,57 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
+          {/* Section 0: Interface Language Switcher */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 font-semibold text-slate-200">
+                  <Languages className="h-4 w-4 text-sky-400" />
+                  {t.settingsModal.langSectionTitle}
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {t.settingsModal.langSectionDesc}
+                </p>
+              </div>
+              <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLang('zh')}
+                  className={`rounded-md px-3 py-1.5 font-medium transition ${
+                    lang === 'zh'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t.langNameZh}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  className={`rounded-md px-3 py-1.5 font-medium transition ${
+                    lang === 'en'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t.langNameEn}
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Section 1: Data & Cache Directory */}
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
             <div className="mb-2.5 flex items-center gap-2 font-semibold text-slate-200">
               <FolderCog className="h-4 w-4 text-sky-400" />
-              数据与缓存保存目录
+              {t.settingsModal.dirSectionTitle}
             </div>
             <p className="mb-3 text-[11px] leading-relaxed text-slate-400">
-              所有连接配置（<code className="text-slate-300">connections.json</code>）与运行缓存（
-              <code className="text-slate-300">cache\</code>）均保存在下方目录中。可指定到 D 盘或网盘同步目录。
+              {t.settingsModal.dirSectionDesc1}
+              <code className="text-slate-300">connections.json</code>
+              {t.settingsModal.dirSectionDesc2}
+              <code className="text-slate-300">cache\</code>
+              {t.settingsModal.dirSectionDesc3}
             </p>
 
             <div className="flex gap-2">
@@ -187,7 +260,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="text"
                 value={dirInput}
                 onChange={(e) => setDirInput(e.target.value)}
-                placeholder="例如：D:\TermDockData"
+                placeholder={t.settingsModal.dirPlaceholder}
                 className="flex-1 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-[11px] text-slate-100 outline-none focus:border-sky-500"
               />
               <button
@@ -196,17 +269,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-3 text-slate-200 hover:bg-slate-700"
               >
                 <FolderSearch className="h-3.5 w-3.5" />
-                选择目录
+                {t.settingsModal.pickDirBtn}
               </button>
             </div>
 
             {settings && (
               <div className="mt-2 space-y-0.5 font-mono text-[10.5px] text-slate-500">
                 <div className="truncate" title={settings.connectionsFile}>
-                  当前配置：{settings.connectionsFile}
+                  {t.settingsModal.currentConfigPath}
+                  {settings.connectionsFile}
                 </div>
                 <div className="truncate" title={settings.cacheDir}>
-                  缓存路径：{settings.cacheDir}
+                  {t.settingsModal.currentCachePath}
+                  {settings.cacheDir}
                 </div>
               </div>
             )}
@@ -218,7 +293,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onChange={(e) => setMigrate(e.target.checked)}
                 className="h-3.5 w-3.5 accent-sky-500"
               />
-              切换目录时自动将当前连接配置迁移到新目录（取消勾选则直接读取新目录已有配置）
+              {t.settingsModal.migrateCheckbox}
             </label>
 
             <div className="mt-3.5 flex items-center justify-between">
@@ -229,7 +304,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="flex items-center gap-1 rounded-md border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                恢复默认目录
+                {t.settingsModal.resetDirBtn}
               </button>
               <button
                 type="button"
@@ -237,21 +312,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClick={handleSaveDir}
                 className="rounded-md bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                应用目录设置
+                {t.settingsModal.applyDirBtn}
               </button>
             </div>
           </div>
 
           {/* Section 2: Import & Export Connections */}
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
-            <div className="mb-2.5 font-semibold text-slate-200">连接列表导入与导出 (JSON)</div>
-            <p className="mb-3 text-[11px] text-slate-400">
-              导出文件为标准跨设备 JSON 格式（含连接参数，便于迁移到其他电脑，请妥善保管）。
-            </p>
+            <div className="mb-2.5 font-semibold text-slate-200">
+              {t.settingsModal.ioSectionTitle}
+            </div>
+            <p className="mb-3 text-[11px] text-slate-400">{t.settingsModal.ioSectionDesc}</p>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="text-slate-400">导入模式：</span>
+                <span className="text-slate-400">{t.settingsModal.importModeLabel}</span>
                 <div className="flex rounded-md border border-slate-700 bg-slate-900 p-0.5 text-[11px]">
                   <button
                     type="button"
@@ -262,7 +337,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    合并导入
+                    {t.settingsModal.modeMerge}
                   </button>
                   <button
                     type="button"
@@ -273,7 +348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    覆盖导入
+                    {t.settingsModal.modeReplace}
                   </button>
                 </div>
               </div>
@@ -286,7 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  导入 JSON
+                  {t.settingsModal.importBtn}
                 </button>
                 <button
                   type="button"
@@ -295,7 +370,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  导出 JSON
+                  {t.settingsModal.exportBtn}
                 </button>
               </div>
             </div>

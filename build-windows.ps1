@@ -1,33 +1,40 @@
+param(
+    [switch]$RebuildFrontend
+)
+
 $ErrorActionPreference = "Stop"
+Set-Location -LiteralPath $PSScriptRoot
 
-Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "  TermDock (Wails v3) Windows 构建脚本" -ForegroundColor Cyan
-Write-Host "============================================" -ForegroundColor Cyan
-
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    Write-Error "未检测到 Go，请先安装 Go 1.24+"
-    exit 1
+$distIndex = Join-Path $PSScriptRoot "frontend\dist\index.html"
+if ($RebuildFrontend -or -not (Test-Path -LiteralPath $distIndex)) {
+    Write-Host "[1/2] Building frontend assets..." -ForegroundColor Cyan
+    Push-Location (Join-Path $PSScriptRoot "frontend")
+    try {
+        if (-not (Test-Path -LiteralPath "node_modules")) {
+            npm install
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+        }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host "[1/2] Reusing prebuilt frontend\dist (use -RebuildFrontend to rebuild)..." -ForegroundColor DarkCyan
 }
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "未检测到 Node.js，请先安装 Node.js 18+"
-    exit 1
+
+$binDir = Join-Path $PSScriptRoot "bin"
+if (-not (Test-Path -LiteralPath $binDir)) {
+    New-Item -ItemType Directory -Path $binDir | Out-Null
 }
 
-Write-Host "`n[1/4] 构建前端 (React + Vite)..." -ForegroundColor Yellow
-Push-Location frontend
-npm install
-npm run build
-Pop-Location
-
-Write-Host "`n[2/4] 整理 Go 模块依赖..." -ForegroundColor Yellow
-go mod tidy
-
-Write-Host "`n[3/4] 检查输出目录..." -ForegroundColor Yellow
-New-Item -ItemType Directory -Force -Path bin | Out-Null
-
-Write-Host "`n[4/4] 编译 Windows 64位可执行程序..." -ForegroundColor Yellow
+Write-Host "[2/2] Compiling pure Windows GUI executable (-H windowsgui, no console window)..." -ForegroundColor Cyan
 $env:GOOS = "windows"
-$env:GOARCH = "amd64"
-go build -tags production -ldflags "-w -s -H windowsgui" -o "bin\TermDock.exe" .
+go mod tidy
+if ($LASTEXITCODE -ne 0) { throw "go mod tidy failed" }
 
-Write-Host "`n构建完成: $(Resolve-Path bin\TermDock.exe)" -ForegroundColor Green
+$outExe = Join-Path $binDir "TermDock.exe"
+go build -tags production -trimpath -ldflags "-w -s -H windowsgui" -o $outExe .
+if ($LASTEXITCODE -ne 0) { throw "go build failed" }
+
+Write-Host "[OK] Built successfully: $outExe" -ForegroundColor Green

@@ -7,6 +7,8 @@ const (
 	ProtocolSSH  Protocol = "ssh"
 	ProtocolFTP  Protocol = "ftp"
 	ProtocolFTPS Protocol = "ftps"
+	ProtocolRDP  Protocol = "rdp"
+	ProtocolVNC  Protocol = "vnc"
 )
 
 // AuthType defines SSH authentication methods.
@@ -17,7 +19,7 @@ const (
 	AuthPrivateKey AuthType = "private_key"
 )
 
-// ConnectionConfig stores a saved SSH or FTP/FTPS server connection.
+// ConnectionConfig stores a saved SSH, RDP, VNC, or FTP/FTPS server connection.
 type ConnectionConfig struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -32,16 +34,39 @@ type ConnectionConfig struct {
 	Group          string   `json:"group"`
 	Color          string   `json:"color"`
 	Notes          string   `json:"notes"`
-	CreatedAt      string   `json:"createdAt"`
-	UpdatedAt      string   `json:"updatedAt"`
+
+	// Remote Desktop (RDP / VNC) extended options
+	DesktopOS         string `json:"desktopOs,omitempty"` // "windows" | "ubuntu" | "linux"
+	Domain            string `json:"domain,omitempty"`
+	DesktopWidth      int    `json:"desktopWidth,omitempty"`
+	DesktopHeight     int    `json:"desktopHeight,omitempty"`
+	DesktopFullscreen bool   `json:"desktopFullscreen,omitempty"`
+	RDPAudio          bool   `json:"rdpAudio,omitempty"`
+	RDPDrives         bool   `json:"rdpDrives,omitempty"`
+	RDPAdmin          bool   `json:"rdpAdmin,omitempty"`
+
+	// Optional SSH Jump/Tunnel configuration for RDP & VNC
+	UseSSHTunnel        bool     `json:"useSshTunnel,omitempty"`
+	SSHTunnelConnID     string   `json:"sshTunnelConnId,omitempty"`
+	SSHTunnelHost       string   `json:"sshTunnelHost,omitempty"`
+	SSHTunnelPort       int      `json:"sshTunnelPort,omitempty"`
+	SSHTunnelUser       string   `json:"sshTunnelUser,omitempty"`
+	SSHTunnelAuthType   AuthType `json:"sshTunnelAuthType,omitempty"`
+	SSHTunnelPass       string   `json:"sshTunnelPass,omitempty"`
+	SSHTunnelKeyPath    string   `json:"sshTunnelKeyPath,omitempty"`
+	SSHTunnelPassphrase string   `json:"sshTunnelPassphrase,omitempty"`
+
+	CreatedAt string `json:"createdAt"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
-// AppSettings describes the active data and cache storage locations.
+// AppSettings describes the active data/cache storage locations and UI language.
 type AppSettings struct {
 	DataDir         string `json:"dataDir"`
 	DefaultDataDir  string `json:"defaultDataDir"`
 	CacheDir        string `json:"cacheDir"`
 	ConnectionsFile string `json:"connectionsFile"`
+	Language        string `json:"language"`
 }
 
 // ImportResult summarizes a connection list JSON import operation.
@@ -52,7 +77,7 @@ type ImportResult struct {
 	Total    int `json:"total"`
 }
 
-// SessionInfo describes an active SSH or FTP session.
+// SessionInfo describes an active SSH, FTP, or Remote Desktop session.
 type SessionInfo struct {
 	SessionID    string   `json:"sessionId"`
 	ConnectionID string   `json:"connectionId"`
@@ -63,6 +88,13 @@ type SessionInfo struct {
 	Username     string   `json:"username"`
 	Status       string   `json:"status"`
 	ConnectedAt  string   `json:"connectedAt"`
+}
+
+// BroadcastResult reports the per-session outcome of a multi-terminal broadcast write.
+type BroadcastResult struct {
+	SessionID string `json:"sessionId"`
+	Success   bool   `json:"success"`
+	Error     string `json:"error,omitempty"`
 }
 
 // FileEntry represents a local or remote file or directory.
@@ -224,6 +256,97 @@ type ScreenInstallResult struct {
 	Installed      bool   `json:"installed"`
 	AlreadyPresent bool   `json:"alreadyPresent"`
 	Version        string `json:"version"`
+	PackageManager string `json:"packageManager"`
+	Output         string `json:"output"`
+	Error          string `json:"error,omitempty"`
+}
+
+// DesktopLaunchOptions configures an RDP or VNC remote desktop session request.
+type DesktopLaunchOptions struct {
+	ConnectionID   string `json:"connectionId,omitempty"`
+	SSHSessionID   string `json:"sshSessionId,omitempty"`
+	Protocol       string `json:"protocol"` // "rdp" | "vnc"
+	DesktopOS      string `json:"desktopOs,omitempty"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	Domain         string `json:"domain,omitempty"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Fullscreen     bool   `json:"fullscreen"`
+	Quality        int    `json:"quality"`
+	ViewOnly       bool   `json:"viewOnly"`
+	RedirectAudio  bool   `json:"redirectAudio"`
+	RedirectDrives bool   `json:"redirectDrives"`
+	AdminSession   bool   `json:"adminSession"`
+	Title          string `json:"title,omitempty"`
+}
+
+// DesktopSessionInfo describes an active RDP or VNC remote desktop session.
+type DesktopSessionInfo struct {
+	DesktopID    string `json:"desktopId"`
+	ConnectionID string `json:"connectionId,omitempty"`
+	SSHSessionID string `json:"sshSessionId,omitempty"`
+	Protocol     string `json:"protocol"` // "rdp" | "vnc"
+	DesktopOS    string `json:"desktopOs,omitempty"`
+	Name         string `json:"name"`
+	Host         string `json:"host"`
+	Port         int    `json:"port"`
+	Username     string `json:"username"`
+	LocalAddr    string `json:"localAddr,omitempty"`
+	Tunneled     bool   `json:"tunneled"`
+	DesktopName  string `json:"desktopName,omitempty"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Status       string `json:"status"` // "connected" | "launched" | "closed" | "error"
+	ConnectedAt  string `json:"connectedAt"`
+	Message      string `json:"message,omitempty"`
+}
+
+// DesktopFrameEvent is emitted on "desktop:frame" for embedded VNC canvas updates.
+type DesktopFrameEvent struct {
+	DesktopID  string `json:"desktopId"`
+	FullWidth  int    `json:"fullWidth"`
+	FullHeight int    `json:"fullHeight"`
+	X          int    `json:"x"`
+	Y          int    `json:"y"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Format     string `json:"format"` // "jpeg"
+	Data       string `json:"data"`   // base64-encoded image patch
+}
+
+// VNCDisplayItem represents a running VNC display detected on a remote Linux/Ubuntu host.
+type VNCDisplayItem struct {
+	Display string `json:"display"` // e.g. ":1"
+	Port    int    `json:"port"`    // e.g. 5901
+	PID     string `json:"pid"`
+	Process string `json:"process"`
+	Listen  string `json:"listen"`
+}
+
+// RemoteDesktopProbe inspects remote desktop readiness over an active SSH session.
+type RemoteDesktopProbe struct {
+	OSFamily        string           `json:"osFamily"` // "linux" | "windows" | "unknown"
+	OSPrettyName    string           `json:"osPrettyName"`
+	DesktopEnv      string           `json:"desktopEnv"`
+	XRDPInstalled   bool             `json:"xrdpInstalled"`
+	XRDPRunning     bool             `json:"xrdpRunning"`
+	RDPPort         int              `json:"rdpPort"`
+	VNCInstalled    bool             `json:"vncInstalled"`
+	VNCServerBin    string           `json:"vncServerBin"`
+	VNCDisplays     []VNCDisplayItem `json:"vncDisplays"`
+	RecommendedMode string           `json:"recommendedMode"` // "vnc" | "rdp" | "setup"
+	Error           string           `json:"error,omitempty"`
+}
+
+// DesktopSetupResult describes automated Ubuntu/Linux remote desktop setup or start results.
+type DesktopSetupResult struct {
+	Success        bool   `json:"success"`
+	Mode           string `json:"mode"` // "vnc" | "xrdp"
+	Port           int    `json:"port"`
+	Display        string `json:"display"`
 	PackageManager string `json:"packageManager"`
 	Output         string `json:"output"`
 	Error          string `json:"error,omitempty"`

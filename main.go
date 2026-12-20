@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"termdock/internal/desktop"
 	"termdock/internal/docker"
 	"termdock/internal/filetransfer"
 	"termdock/internal/models"
@@ -27,7 +28,11 @@ func main() {
 		log.Fatalf("初始化本地连接存储失败: %v", err)
 	}
 
-	var app *application.App
+	var (
+		app        *application.App
+		fileMgr    *filetransfer.Manager
+		desktopMgr *desktop.Manager
+	)
 
 	sshMgr := sshclient.NewManager(
 		func(sessionID string, base64Data string) {
@@ -39,6 +44,12 @@ func main() {
 			}
 		},
 		func(sessionID string, reason string) {
+			if desktopMgr != nil {
+				desktopMgr.CloseBySSHSession(sessionID)
+			}
+			if fileMgr != nil {
+				fileMgr.CleanupSFTP(sessionID)
+			}
 			if app != nil {
 				app.Event.Emit("ssh:closed", map[string]string{
 					"sessionId": sessionID,
@@ -48,27 +59,54 @@ func main() {
 		},
 	)
 
-	fileMgr := filetransfer.NewManager(sshMgr, func(progress models.TransferProgress) {
+	fileMgr = filetransfer.NewManager(sshMgr, func(progress models.TransferProgress) {
 		if app != nil {
 			app.Event.Emit("transfer:progress", progress)
 		}
 	})
 
+	desktopMgr = desktop.NewManager(
+		store,
+		sshMgr,
+		func(frame models.DesktopFrameEvent) {
+			if app != nil {
+				app.Event.Emit("desktop:frame", frame)
+			}
+		},
+		func(desktopID string, text string) {
+			if app != nil {
+				app.Event.Emit("desktop:clipboard", map[string]string{
+					"desktopId": desktopID,
+					"text":      text,
+				})
+			}
+		},
+		func(desktopID string, reason string) {
+			if app != nil {
+				app.Event.Emit("desktop:closed", map[string]string{
+					"desktopId": desktopID,
+					"reason":    reason,
+				})
+			}
+		},
+	)
+
 	monCollector := monitor.NewCollector(sshMgr)
 	dockerCollector := docker.NewCollector(sshMgr)
 	screenMgr := screen.NewManager(sshMgr)
 
-	appSvc := &AppService{}
+	appSvc := &AppService{store: store}
 	connSvc := &ConnectionService{store: store}
-	sshSvc := &SSHService{store: store, sshMgr: sshMgr, fileMgr: fileMgr}
+	sshSvc := &SSHService{store: store, sshMgr: sshMgr, fileMgr: fileMgr, desktopMgr: desktopMgr}
 	fileSvc := &FileService{store: store, fileMgr: fileMgr}
 	monSvc := &MonitorService{collector: monCollector}
 	dockerSvc := &DockerService{collector: dockerCollector}
 	screenSvc := &ScreenService{manager: screenMgr}
+	desktopSvc := &DesktopService{manager: desktopMgr}
 
 	app = application.New(application.Options{
 		Name:        "TermDock",
-		Description: "Windows SSH / SFTP / FTP 桌面客户端（含服务器资源监控、Docker 与 Screen 管理）",
+		Description: "Windows SSH / Remote Desktop (RDP & VNC) / SFTP / FTP Client",
 		Icon:        appIcon,
 		LogLevel:    slog.LevelWarn,
 		Services: []application.Service{
@@ -79,6 +117,7 @@ func main() {
 			application.NewService(monSvc),
 			application.NewService(dockerSvc),
 			application.NewService(screenSvc),
+			application.NewService(desktopSvc),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -90,18 +129,24 @@ func main() {
 
 	appSvc.app = app
 
+	winTitle := "TermDock — SSH / 远程桌面 (Windows & Ubuntu) / FTP 运维客户端"
+	if store.GetLanguage() == "en" {
+		winTitle = "TermDock — SSH / Remote Desktop (Windows & Ubuntu) / FTP Client"
+	}
+
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "TermDock — SSH / FTP 客户端 & 服务器监控",
-		Width:            1360,
-		Height:           860,
-		MinWidth:         1024,
-		MinHeight:        680,
+		Title:            winTitle,
+		Width:              1180,
+		Height:             740,
+		MinWidth:           760,
+		MinHeight:          540,
 		BackgroundColour: application.NewRGB(15, 23, 42),
 		URL:              "/",
 	})
 	win.Center()
 
 	defer func() {
+		desktopMgr.CloseAll()
 		fileMgr.CloseAll()
 		sshMgr.CloseAll()
 	}()

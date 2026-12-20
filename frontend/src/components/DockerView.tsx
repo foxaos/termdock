@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
+  ClipboardCopy,
   FileText,
   Layers,
+  Pause,
   Play,
   RefreshCw,
   RotateCw,
@@ -12,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { DockerAPI } from '../api/wailsBridge';
+import { useI18n } from '../i18n/I18nContext';
 import type { DockerContainer, DockerOverview } from '../types';
 
 interface DockerViewProps {
@@ -20,12 +23,15 @@ interface DockerViewProps {
 }
 
 export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => {
+  const { t, trMsg } = useI18n();
   const [overview, setOverview] = useState<DockerOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
   const [subTab, setSubTab] = useState<'containers' | 'images'>('containers');
-  const [stateFilter, setStateFilter] = useState<'all' | 'running' | 'stopped'>('all');
+  const [stateFilter, setStateFilter] = useState<'all' | 'running' | 'paused' | 'stopped'>('all');
   const [keyword, setKeyword] = useState('');
+  const [logTail, setLogTail] = useState<number>(300);
   const [logModal, setLogModal] = useState<{
     open: boolean;
     container: DockerContainer | null;
@@ -63,12 +69,26 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
     }
   }, [active, loadOverview]);
 
+  useEffect(() => {
+    if (!logModal.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLogModal({ open: false, container: null, content: '', loading: false });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [logModal.open]);
+
   const filteredContainers = useMemo(() => {
     const list = overview?.containers || [];
     const q = keyword.trim().toLowerCase();
     return list.filter((c) => {
       if (stateFilter === 'running' && c.state !== 'running') return false;
-      if (stateFilter === 'stopped' && c.state === 'running') return false;
+      if (stateFilter === 'paused' && c.state !== 'paused') return false;
+      if (stateFilter === 'stopped' && (c.state === 'running' || c.state === 'paused')) {
+        return false;
+      }
       if (!q) return true;
       return (
         c.names.toLowerCase().includes(q) ||
@@ -92,40 +112,49 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
 
   const handleAction = async (
     c: DockerContainer,
-    action: 'start' | 'stop' | 'restart' | 'remove'
+    action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove'
   ) => {
     if (action === 'remove') {
-      const ok = window.confirm(`确定要强制删除容器 "${c.names}" 吗？`);
+      const ok = window.confirm(t.docker.confirmRemove(c.names));
       if (!ok) return;
     }
     setBusyId(c.id);
+    setActionError('');
     try {
       await DockerAPI.containerAction(sessionId, c.shortId, action);
       await loadOverview();
     } catch (e) {
-      window.alert(`操作失败: ${e instanceof Error ? e.message : String(e)}`);
+      setActionError(
+        t.docker.actionFailed(trMsg(e instanceof Error ? e.message : String(e)))
+      );
     } finally {
       setBusyId(null);
     }
   };
 
-  const openLogs = async (c: DockerContainer) => {
+  const openLogs = async (c: DockerContainer, tailLines = logTail) => {
     setLogModal({ open: true, container: c, content: '', loading: true });
     try {
-      const logs = await DockerAPI.getContainerLogs(sessionId, c.shortId, 300);
+      const logs = await DockerAPI.getContainerLogs(sessionId, c.shortId, tailLines);
       setLogModal({
         open: true,
         container: c,
-        content: logs || '(暂无日志输出)',
+        content: logs || t.docker.logsEmpty,
         loading: false,
       });
     } catch (e) {
       setLogModal({
         open: true,
         container: c,
-        content: `获取日志失败: ${e instanceof Error ? e.message : String(e)}`,
+        content: t.docker.logsFetchFailed(trMsg(e instanceof Error ? e.message : String(e))),
         loading: false,
       });
+    }
+  };
+
+  const handleCopyLogs = () => {
+    if (logModal.content && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(logModal.content).catch(() => {});
     }
   };
 
@@ -145,7 +174,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <Box className="h-4 w-4 text-sky-400" />
-          <h2 className="text-sm font-semibold text-slate-100">Docker 容器与镜像管理</h2>
+          <h2 className="text-sm font-semibold text-slate-100">{t.docker.title}</h2>
           {overview?.running && (
             <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono text-[11px] text-sky-300">
               Engine v{overview.version}
@@ -157,13 +186,25 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
           className="flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-slate-200 hover:bg-slate-700"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          刷新列表
+          {t.docker.refreshBtn}
         </button>
       </div>
 
       {overview?.error && (
         <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-amber-200">
-          {overview.error}
+          {trMsg(overview.error)}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="mb-4 flex items-center justify-between rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-rose-300">
+          <span>{actionError}</span>
+          <button
+            onClick={() => setActionError('')}
+            className="text-rose-400 hover:text-rose-200"
+          >
+            {t.common.close}
+          </button>
         </div>
       )}
 
@@ -171,25 +212,25 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
       {overview && overview.running && (
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">容器总数</div>
+            <div className="text-slate-400">{t.docker.kpiTotal}</div>
             <div className="mt-1 font-mono text-xl font-bold text-slate-100">
               {overview.containersTotal}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">运行中</div>
+            <div className="text-slate-400">{t.docker.kpiRunning}</div>
             <div className="mt-1 font-mono text-xl font-bold text-emerald-400">
               {overview.containersRunning}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">已停止 / 暂停</div>
+            <div className="text-slate-400">{t.docker.kpiStoppedPaused}</div>
             <div className="mt-1 font-mono text-xl font-bold text-slate-300">
               {overview.containersStopped + overview.containersPaused}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-            <div className="text-slate-400">本地镜像</div>
+            <div className="text-slate-400">{t.docker.kpiImages}</div>
             <div className="mt-1 font-mono text-xl font-bold text-sky-400">
               {overview.imagesCount}
             </div>
@@ -209,7 +250,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
             }`}
           >
             <Box className="h-3.5 w-3.5" />
-            容器列表 ({overview?.containersTotal || 0})
+            {t.docker.tabContainers(overview?.containersTotal || 0)}
           </button>
           <button
             onClick={() => setSubTab('images')}
@@ -220,7 +261,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
-            镜像列表 ({overview?.imagesCount || 0})
+            {t.docker.tabImages(overview?.imagesCount || 0)}
           </button>
         </div>
 
@@ -229,9 +270,10 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
             <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 p-0.5 text-[11px]">
               {(
                 [
-                  { id: 'all', label: '全部' },
-                  { id: 'running', label: '运行中' },
-                  { id: 'stopped', label: '已停止' },
+                  { id: 'all', label: t.docker.filterAll },
+                  { id: 'running', label: t.docker.filterRunning },
+                  { id: 'paused', label: t.docker.filterPaused },
+                  { id: 'stopped', label: t.docker.filterStopped },
                 ] as const
               ).map((s) => (
                 <button
@@ -254,7 +296,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索名称 / 镜像 / ID..."
+              placeholder={t.docker.searchPlaceholder}
               className="w-full rounded-md border border-slate-700 bg-slate-900 py-1.5 pl-8 pr-2.5 text-slate-200 outline-none focus:border-sky-500"
             />
           </div>
@@ -267,12 +309,12 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
           <table className="w-full border-collapse text-left">
             <thead className="sticky top-0 z-10 bg-slate-900 text-[11px] text-slate-400">
               <tr className="border-b border-slate-800">
-                <th className="px-4 py-2.5 font-medium">容器名称 / ID</th>
-                <th className="px-3 py-2.5 font-medium">镜像</th>
-                <th className="px-3 py-2.5 font-medium">状态</th>
-                <th className="px-3 py-2.5 font-medium">CPU / 内存</th>
-                <th className="px-3 py-2.5 font-medium">端口映射</th>
-                <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                <th className="px-4 py-2.5 font-medium">{t.docker.colNameId}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colImage}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colState}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colCpuMem}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colPorts}</th>
+                <th className="px-4 py-2.5 text-right font-medium">{t.docker.colActions}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
@@ -284,7 +326,10 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
                       <div className="font-medium text-slate-100">{c.names}</div>
                       <div className="font-mono text-[11px] text-slate-500">{c.shortId}</div>
                     </td>
-                    <td className="max-w-[200px] truncate px-3 py-2.5 font-mono text-slate-300" title={c.image}>
+                    <td
+                      className="max-w-[200px] truncate px-3 py-2.5 font-mono text-slate-300"
+                      title={c.image}
+                    >
                       {c.image}
                     </td>
                     <td className="px-3 py-2.5">
@@ -309,36 +354,55 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1">
-                        {c.state !== 'running' ? (
+                        {c.state === 'paused' ? (
+                          <button
+                            disabled={isBusy}
+                            onClick={() => handleAction(c, 'unpause')}
+                            title={t.docker.actionUnpause}
+                            className="rounded p-1.5 text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-40"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                          </button>
+                        ) : c.state !== 'running' ? (
                           <button
                             disabled={isBusy}
                             onClick={() => handleAction(c, 'start')}
-                            title="启动容器"
+                            title={t.docker.actionStart}
                             className="rounded p-1.5 text-emerald-400 hover:bg-emerald-500/20 disabled:opacity-40"
                           >
                             <Play className="h-3.5 w-3.5" />
                           </button>
                         ) : (
-                          <button
-                            disabled={isBusy}
-                            onClick={() => handleAction(c, 'stop')}
-                            title="停止容器"
-                            className="rounded p-1.5 text-amber-400 hover:bg-amber-500/20 disabled:opacity-40"
-                          >
-                            <Square className="h-3.5 w-3.5" />
-                          </button>
+                          <>
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handleAction(c, 'pause')}
+                              title={t.docker.actionPause}
+                              className="rounded p-1.5 text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                            >
+                              <Pause className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              disabled={isBusy}
+                              onClick={() => handleAction(c, 'stop')}
+                              title={t.docker.actionStop}
+                              className="rounded p-1.5 text-amber-400 hover:bg-amber-500/20 disabled:opacity-40"
+                            >
+                              <Square className="h-3.5 w-3.5" />
+                            </button>
+                          </>
                         )}
                         <button
                           disabled={isBusy}
                           onClick={() => handleAction(c, 'restart')}
-                          title="重启容器"
+                          title={t.docker.actionRestart}
                           className="rounded p-1.5 text-sky-400 hover:bg-sky-500/20 disabled:opacity-40"
                         >
                           <RotateCw className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => openLogs(c)}
-                          title="查看日志"
+                          onClick={() => openLogs(c, logTail)}
+                          title={t.docker.actionLogs}
                           className="rounded p-1.5 text-slate-300 hover:bg-slate-700"
                         >
                           <FileText className="h-3.5 w-3.5" />
@@ -346,7 +410,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
                         <button
                           disabled={isBusy}
                           onClick={() => handleAction(c, 'remove')}
-                          title="删除容器"
+                          title={t.docker.actionRemove}
                           className="rounded p-1.5 text-rose-400 hover:bg-rose-500/20 disabled:opacity-40"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -359,7 +423,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
               {!loading && filteredContainers.length === 0 && (
                 <tr>
                   <td colSpan={6} className="py-16 text-center text-slate-500">
-                    未找到符合条件的 Docker 容器
+                    {t.docker.emptyContainers}
                   </td>
                 </tr>
               )}
@@ -369,16 +433,19 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
           <table className="w-full border-collapse text-left">
             <thead className="sticky top-0 z-10 bg-slate-900 text-[11px] text-slate-400">
               <tr className="border-b border-slate-800">
-                <th className="px-4 py-2.5 font-medium">仓库名称</th>
-                <th className="px-3 py-2.5 font-medium">标签 (Tag)</th>
-                <th className="px-3 py-2.5 font-medium">镜像 ID</th>
-                <th className="px-3 py-2.5 font-medium">大小</th>
-                <th className="px-4 py-2.5 font-medium">创建时间</th>
+                <th className="px-4 py-2.5 font-medium">{t.docker.colRepo}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colTag}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colImageId}</th>
+                <th className="px-3 py-2.5 font-medium">{t.docker.colSize}</th>
+                <th className="px-4 py-2.5 font-medium">{t.docker.colCreated}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {filteredImages.map((img) => (
-                <tr key={`${img.id}-${img.repository}-${img.tag}`} className="hover:bg-slate-800/40">
+                <tr
+                  key={`${img.id}-${img.repository}-${img.tag}`}
+                  className="hover:bg-slate-800/40"
+                >
                   <td className="px-4 py-2.5 font-mono text-slate-200">{img.repository}</td>
                   <td className="px-3 py-2.5">
                     <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300">
@@ -393,7 +460,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
               {!loading && filteredImages.length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-16 text-center text-slate-500">
-                    暂无本地 Docker 镜像
+                    {t.docker.emptyImages}
                   </td>
                 </tr>
               )}
@@ -410,22 +477,43 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
               <div className="flex items-center gap-2">
                 <FileText className="h-4 w-4 text-sky-400" />
                 <span className="font-semibold text-slate-100">
-                  容器日志：{logModal.container?.names}
-                </span>
-                <span className="font-mono text-[11px] text-slate-500">
-                  (最近 300 行)
+                  {t.docker.logsTitle(logModal.container?.names || '')}
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <select
+                  value={logTail}
+                  onChange={(e) => {
+                    const nextTail = Number(e.target.value);
+                    setLogTail(nextTail);
+                    if (logModal.container) {
+                      openLogs(logModal.container, nextTail);
+                    }
+                  }}
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-slate-200 outline-none"
+                >
+                  {[100, 300, 1000].map((n) => (
+                    <option key={n} value={n}>
+                      {t.docker.logsTailOption(n)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={handleCopyLogs}
+                  className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
+                >
+                  <ClipboardCopy className="h-3.5 w-3.5" />
+                  {t.common.copy}
+                </button>
                 {logModal.container && (
                   <button
-                    onClick={() => openLogs(logModal.container!)}
+                    onClick={() => openLogs(logModal.container!, logTail)}
                     className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${logModal.loading ? 'animate-spin' : ''}`}
                     />
-                    刷新
+                    {t.common.refresh}
                   </button>
                 )}
                 <button
@@ -439,7 +527,7 @@ export const DockerView: React.FC<DockerViewProps> = ({ sessionId, active }) => 
               </div>
             </div>
             <pre className="min-h-0 flex-1 overflow-auto bg-[#090e1a] p-4 font-mono text-[11.5px] leading-relaxed text-slate-200">
-              {logModal.loading ? '正在拉取容器日志...' : logModal.content}
+              {logModal.loading ? t.docker.logsLoading : logModal.content}
             </pre>
           </div>
         </div>

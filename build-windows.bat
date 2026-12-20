@@ -1,65 +1,54 @@
 @echo off
-chcp 65001 >nul
-echo ============================================
-echo   TermDock (Wails v3) Windows 一键构建脚本
-echo ============================================
-echo.
+setlocal EnableDelayedExpansion
+chcp 65001 >nul 2>&1
 
-where go >nul 2>&1
-if errorlevel 1 (
-    echo [错误] 未检测到 Go，请先安装 Go 1.24+ : https://go.dev/dl/
-    pause
-    exit /b 1
+cd /d "%~dp0"
+
+if /I "%~1"=="--with-frontend" (
+    set "BUILD_FE=1"
+) else if not exist "frontend\dist\index.html" (
+    set "BUILD_FE=1"
+) else (
+    set "BUILD_FE=0"
 )
 
-where node >nul 2>&1
-if errorlevel 1 (
-    echo [错误] 未检测到 Node.js，请先安装 Node.js 18+ : https://nodejs.org/
-    pause
-    exit /b 1
+if "!BUILD_FE!"=="1" (
+    echo [1/2] Building frontend assets...
+    pushd frontend
+    if not exist "node_modules" (
+        call npm install
+        if errorlevel 1 (
+            popd
+            echo [ERROR] Frontend dependency installation failed.
+            exit /b 1
+        )
+    )
+    call npm run build
+    if errorlevel 1 (
+        popd
+        echo [ERROR] Frontend build failed.
+        exit /b 1
+    )
+    popd
+) else (
+    echo [1/2] Reusing prebuilt frontend\dist ^(pass --with-frontend to rebuild^)...
 )
 
-echo [1/4] 安装前端依赖并构建前端资源...
-cd frontend
-call npm install
-if errorlevel 1 (
-    echo [错误] npm install 失败
-    cd ..
-    pause
-    exit /b 1
-)
-call npm run build
-if errorlevel 1 (
-    echo [错误] 前端构建失败
-    cd ..
-    pause
-    exit /b 1
-)
-cd ..
+if not exist "bin" mkdir "bin"
 
-echo [2/4] 整理 Go 依赖 (go mod tidy)...
+echo [2/2] Compiling pure GUI executable ^(no console window^)...
+set "GOOS=windows"
 go mod tidy
 if errorlevel 1 (
-    echo [错误] go mod tidy 失败，请检查网络或配置 GOPROXY=https://goproxy.cn,direct
-    pause
+    echo [ERROR] go mod tidy failed.
     exit /b 1
 )
 
-echo [3/4] 创建输出目录...
-if not exist bin mkdir bin
-
-echo [4/4] 编译 Windows 可执行文件 bin\TermDock.exe ...
-set GOOS=windows
-set GOARCH=amd64
-go build -tags production -ldflags "-w -s -H windowsgui" -o bin\TermDock.exe .
+go build -tags production -trimpath -ldflags "-w -s -H windowsgui" -o "bin\TermDock.exe" .
 if errorlevel 1 (
-    echo [错误] Go 编译失败
-    pause
+    echo [ERROR] Go compilation failed.
     exit /b 1
 )
 
-echo.
-echo ============================================
-echo   构建成功！输出文件：bin\TermDock.exe
-echo ============================================
-pause
+echo [OK] Built successfully: %~dp0bin\TermDock.exe
+exit /b 0

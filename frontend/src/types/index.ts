@@ -1,5 +1,8 @@
-export type Protocol = 'ssh' | 'ftp' | 'ftps';
+export type Language = 'zh' | 'en';
+export type Protocol = 'ssh' | 'ftp' | 'ftps' | 'rdp' | 'vnc';
 export type AuthType = 'password' | 'private_key';
+export type DesktopOS = 'windows' | 'ubuntu' | 'linux';
+export type SplitLayoutMode = 'single' | 'grid-2' | 'grid-3';
 
 export interface ConnectionConfig {
   id: string;
@@ -15,6 +18,28 @@ export interface ConnectionConfig {
   group: string;
   color: string;
   notes: string;
+
+  // Remote Desktop (RDP / VNC) extended options
+  desktopOs?: DesktopOS | string;
+  domain?: string;
+  desktopWidth?: number;
+  desktopHeight?: number;
+  desktopFullscreen?: boolean;
+  rdpAudio?: boolean;
+  rdpDrives?: boolean;
+  rdpAdmin?: boolean;
+
+  // Optional SSH Jump/Tunnel configuration for RDP & VNC
+  useSshTunnel?: boolean;
+  sshTunnelConnId?: string;
+  sshTunnelHost?: string;
+  sshTunnelPort?: number;
+  sshTunnelUser?: string;
+  sshTunnelAuthType?: AuthType;
+  sshTunnelPass?: string;
+  sshTunnelKeyPath?: string;
+  sshTunnelPassphrase?: string;
+
   createdAt?: string;
   updatedAt?: string;
 }
@@ -24,6 +49,7 @@ export interface AppSettings {
   defaultDataDir: string;
   cacheDir: string;
   connectionsFile: string;
+  language?: Language | string;
 }
 
 export interface ImportResult {
@@ -43,6 +69,12 @@ export interface SessionInfo {
   username: string;
   status: string;
   connectedAt: string;
+}
+
+export interface BroadcastResult {
+  sessionId: string;
+  success: boolean;
+  error?: string;
 }
 
 export interface FileEntry {
@@ -196,4 +228,89 @@ export interface ScreenInstallResult {
   error?: string;
 }
 
-export type SessionViewTab = 'terminal' | 'files' | 'monitor' | 'docker' | 'screen';
+export interface DesktopLaunchOptions {
+  connectionId?: string;
+  sshSessionId?: string;
+  protocol: 'rdp' | 'vnc';
+  desktopOs?: string;
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+  domain?: string;
+  width: number;
+  height: number;
+  fullscreen: boolean;
+  quality: number;
+  viewOnly: boolean;
+  redirectAudio: boolean;
+  redirectDrives: boolean;
+  adminSession: boolean;
+  title?: string;
+}
+
+export interface DesktopSessionInfo {
+  desktopId: string;
+  connectionId?: string;
+  sshSessionId?: string;
+  protocol: 'rdp' | 'vnc';
+  desktopOs?: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  localAddr?: string;
+  tunneled: boolean;
+  desktopName?: string;
+  width: number;
+  height: number;
+  status: 'connected' | 'launched' | 'closed' | 'error';
+  connectedAt: string;
+  message?: string;
+}
+
+export interface DesktopFrameEvent {
+  desktopId: string;
+  fullWidth: number;
+  fullHeight: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  format: string;
+  data: string;
+}
+
+export interface VNCDisplayItem {
+  display: string;
+  port: number;
+  pid: string;
+  process: string;
+  listen: string;
+}
+
+export interface RemoteDesktopProbe {
+  osFamily: 'linux' | 'windows' | 'unknown';
+  osPrettyName: string;
+  desktopEnv: string;
+  xrdpInstalled: boolean;
+  xrdpRunning: boolean;
+  rdpPort: number;
+  vncInstalled: boolean;
+  vncServerBin: string;
+  vncDisplays: VNCDisplayItem[];
+  recommendedMode: 'vnc' | 'rdp' | 'setup';
+  error?: string;
+}
+
+export interface DesktopSetupResult {
+  success: boolean;
+  mode: 'vnc' | 'xrdp';
+  port: number;
+  display: string;
+  packageManager: string;
+  output: string;
+  error?: string;
+}
+
+export type SessionViewTab = 'terminal' | 'screen' | 'desktop' | 'files' | 'monitor' | 'docker';

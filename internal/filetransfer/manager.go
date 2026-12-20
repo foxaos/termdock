@@ -56,30 +56,66 @@ func NewManager(sshMgr *sshclient.Manager, onProgress ProgressHandler) *Manager 
 	}
 }
 
-// ConnectFTP establishes an FTP or FTPS session and returns its SessionInfo.
-func (m *Manager) ConnectFTP(cfg models.ConnectionConfig) (models.SessionInfo, error) {
-	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
+func dialAndLoginFTP(cfg models.ConnectionConfig) (*ftp.ServerConn, string, error) {
+	host := strings.TrimSpace(cfg.Host)
+	port := cfg.Port
+	if port <= 0 || port > 65535 {
+		port = 21
+	}
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	opts := []ftp.DialOption{
 		ftp.DialWithTimeout(15 * time.Second),
 	}
 	if cfg.Protocol == models.ProtocolFTPS {
 		opts = append(opts, ftp.DialWithExplicitTLS(&tls.Config{
-			ServerName:         cfg.Host,
+			ServerName:         host,
 			InsecureSkipVerify: true,
 		}))
 	}
 
 	conn, err := ftp.Dial(addr, opts...)
 	if err != nil {
-		return models.SessionInfo{}, fmt.Errorf("FTP 连接失败 (%s): %w", addr, err)
+		return nil, "", fmt.Errorf("FTP 连接失败 (%s): %w", addr, err)
 	}
-	user := cfg.Username
+	user := strings.TrimSpace(cfg.Username)
 	if user == "" {
 		user = "anonymous"
 	}
 	if err := conn.Login(user, cfg.Password); err != nil {
 		_ = conn.Quit()
-		return models.SessionInfo{}, fmt.Errorf("FTP 登录失败: %w", err)
+		return nil, "", fmt.Errorf("FTP 登录失败: %w", err)
+	}
+	return conn, user, nil
+}
+
+// ensureFTPConnectedLocked transparently reconnects if the FTP server dropped an idle control connection.
+// Caller must hold fs.mu.
+func ensureFTPConnectedLocked(fs *ftpSession) error {
+	if fs.conn != nil {
+		if err := fs.conn.NoOp(); err == nil {
+			return nil
+		}
+		_ = fs.conn.Quit()
+		fs.conn = nil
+	}
+	conn, _, err := dialAndLoginFTP(fs.config)
+	if err != nil {
+		return err
+	}
+	fs.conn = conn
+	return nil
+}
+
+// ConnectFTP establishes an FTP or FTPS session and returns its SessionInfo.
+func (m *Manager) ConnectFTP(cfg models.ConnectionConfig) (models.SessionInfo, error) {
+	conn, user, err := dialAndLoginFTP(cfg)
+	if err != nil {
+		return models.SessionInfo{}, err
+	}
+
+	port := cfg.Port
+	if port <= 0 || port > 65535 {
+		port = 21
 	}
 
 	sessionID := uuid.NewString()
@@ -88,8 +124,8 @@ func (m *Manager) ConnectFTP(cfg models.ConnectionConfig) (models.SessionInfo, e
 		ConnectionID: cfg.ID,
 		Name:         cfg.Name,
 		Protocol:     cfg.Protocol,
-		Host:         cfg.Host,
-		Port:         cfg.Port,
+		Host:         strings.TrimSpace(cfg.Host),
+		Port:         port,
 		Username:     user,
 		Status:       "connected",
 		ConnectedAt:  time.Now().Format(time.RFC3339),
@@ -120,7 +156,10 @@ func (m *Manager) DisconnectFTP(sessionID string) error {
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	return fs.conn.Quit()
+	if fs.conn != nil {
+		return fs.conn.Quit()
+	}
+	return nil
 }
 
 // CleanupSFTP closes any cached SFTP subsystem client for a disconnected SSH session.
@@ -149,7 +188,9 @@ func (m *Manager) CloseAll() {
 
 	for _, fs := range ftpMap {
 		fs.mu.Lock()
-		_ = fs.conn.Quit()
+		if fs.conn != nil {
+			_ = fs.conn.Quit()
+		}
 		fs.mu.Unlock()
 	}
 	for _, sc := range sftpMap {
@@ -157,6 +198,17 @@ func (m *Manager) CloseAll() {
 		_ = sc.client.Close()
 		sc.mu.Unlock()
 	}
+}
+
+func isSFTPConnLost(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection lost") || strings.Contains(msg, "eof")
 }
 
 func (m *Manager) getSFTP(sessionID string) (*sftpSession, error) {
@@ -175,11 +227,17 @@ func (m *Manager) getSFTP(sessionID string) (*sftpSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("初始化 SFTP 子系统失败: %w", err)
 	}
-	sc = &sftpSession{client: client}
+	newSess := &sftpSession{client: client}
+
 	m.mu.Lock()
-	m.sftpClients[sessionID] = sc
+	if existing, exists := m.sftpClients[sessionID]; exists {
+		m.mu.Unlock()
+		_ = client.Close()
+		return existing, nil
+	}
+	m.sftpClients[sessionID] = newSess
 	m.mu.Unlock()
-	return sc, nil
+	return newSess, nil
 }
 
 func (m *Manager) getFTP(sessionID string) (*ftpSession, bool) {
@@ -194,6 +252,9 @@ func (m *Manager) GetHomeDir(sessionID string) (string, error) {
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
+		if err := ensureFTPConnectedLocked(fs); err != nil {
+			return "/", err
+		}
 		dir, err := fs.conn.CurrentDir()
 		if err != nil || dir == "" {
 			return "/", nil
@@ -205,8 +266,11 @@ func (m *Manager) GetHomeDir(sessionID string) (string, error) {
 		return "/", err
 	}
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
 	dir, err := sc.client.Getwd()
+	sc.mu.Unlock()
+	if isSFTPConnLost(err) {
+		m.CleanupSFTP(sessionID)
+	}
 	if err != nil || dir == "" {
 		return "/", nil
 	}
@@ -223,6 +287,9 @@ func (m *Manager) ListDir(sessionID string, remotePath string) ([]models.FileEnt
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
+		if err := ensureFTPConnectedLocked(fs); err != nil {
+			return nil, err
+		}
 		entries, err := fs.conn.List(remotePath)
 		if err != nil {
 			return nil, fmt.Errorf("读取 FTP 目录失败: %w", err)
@@ -255,23 +322,43 @@ func (m *Manager) ListDir(sessionID string, remotePath string) ([]models.FileEnt
 		return nil, err
 	}
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
-
 	infos, err := sc.client.ReadDir(remotePath)
+	if err != nil && isSFTPConnLost(err) {
+		sc.mu.Unlock()
+		m.CleanupSFTP(sessionID)
+		sc, err = m.getSFTP(sessionID)
+		if err != nil {
+			return nil, err
+		}
+		sc.mu.Lock()
+		infos, err = sc.client.ReadDir(remotePath)
+	}
 	if err != nil {
+		sc.mu.Unlock()
 		return nil, fmt.Errorf("读取 SFTP 目录失败: %w", err)
 	}
+
 	res := make([]models.FileEntry, 0, len(infos))
 	for _, info := range infos {
+		entryPath := path.Join(remotePath, info.Name())
+		isDir := info.IsDir()
+		size := info.Size()
+		if info.Mode()&os.ModeSymlink != 0 {
+			if targetInfo, stErr := sc.client.Stat(entryPath); stErr == nil {
+				isDir = targetInfo.IsDir()
+				size = targetInfo.Size()
+			}
+		}
 		res = append(res, models.FileEntry{
 			Name:    info.Name(),
-			Path:    path.Join(remotePath, info.Name()),
-			Size:    info.Size(),
-			IsDir:   info.IsDir(),
+			Path:    entryPath,
+			Size:    size,
+			IsDir:   isDir,
 			Mode:    info.Mode().String(),
 			ModTime: info.ModTime().Format("2006-01-02 15:04:05"),
 		})
 	}
+	sc.mu.Unlock()
 	sortEntries(res)
 	return res, nil
 }
@@ -290,6 +377,9 @@ func (m *Manager) MakeDir(sessionID, remotePath string) error {
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
+		if err := ensureFTPConnectedLocked(fs); err != nil {
+			return err
+		}
 		return fs.conn.MakeDir(remotePath)
 	}
 	sc, err := m.getSFTP(sessionID)
@@ -306,6 +396,9 @@ func (m *Manager) Rename(sessionID, oldPath, newPath string) error {
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
+		if err := ensureFTPConnectedLocked(fs); err != nil {
+			return err
+		}
 		return fs.conn.Rename(oldPath, newPath)
 	}
 	sc, err := m.getSFTP(sessionID)
@@ -317,11 +410,14 @@ func (m *Manager) Rename(sessionID, oldPath, newPath string) error {
 	return sc.client.Rename(oldPath, newPath)
 }
 
-// Delete removes a remote file or directory (recursively for directories).
+// Delete removes a remote file or directory (recursively for real directories, never following symlinks).
 func (m *Manager) Delete(sessionID, remotePath string, isDir bool) error {
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
+		if err := ensureFTPConnectedLocked(fs); err != nil {
+			return err
+		}
 		if isDir {
 			return fs.conn.RemoveDirRecur(remotePath)
 		}
@@ -333,6 +429,9 @@ func (m *Manager) Delete(sessionID, remotePath string, isDir bool) error {
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	if lstat, lErr := sc.client.Lstat(remotePath); lErr == nil && lstat.Mode()&os.ModeSymlink != 0 {
+		return sc.client.Remove(remotePath)
+	}
 	if isDir {
 		return removeSFTPDirRecursive(sc.client, remotePath)
 	}
@@ -340,12 +439,21 @@ func (m *Manager) Delete(sessionID, remotePath string, isDir bool) error {
 }
 
 func removeSFTPDirRecursive(client *sftp.Client, dir string) error {
+	if lstat, err := client.Lstat(dir); err == nil && lstat.Mode()&os.ModeSymlink != 0 {
+		return client.Remove(dir)
+	}
 	entries, err := client.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		full := path.Join(dir, entry.Name())
+		if entry.Mode()&os.ModeSymlink != 0 {
+			if err := client.Remove(full); err != nil {
+				return err
+			}
+			continue
+		}
 		if entry.IsDir() {
 			if err := removeSFTPDirRecursive(client, full); err != nil {
 				return err
@@ -498,7 +606,9 @@ func (m *Manager) UploadFile(sessionID, localPath, remoteDir string) (models.Tra
 
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
-		err = fs.conn.Stor(remotePath, pr)
+		if err = ensureFTPConnectedLocked(fs); err == nil {
+			err = fs.conn.Stor(remotePath, pr)
+		}
 		fs.mu.Unlock()
 	} else {
 		var sc *sftpSession
@@ -512,6 +622,9 @@ func (m *Manager) UploadFile(sessionID, localPath, remoteDir string) (models.Tra
 				_ = dst.Close()
 			}
 			sc.mu.Unlock()
+			if isSFTPConnLost(err) {
+				m.CleanupSFTP(sessionID)
+			}
 		}
 	}
 
@@ -530,6 +643,8 @@ func (m *Manager) UploadFile(sessionID, localPath, remoteDir string) (models.Tra
 }
 
 // DownloadFile downloads a remote file to localPath with live progress events.
+// It opens the remote stream BEFORE creating/truncating localPath so remote permission errors
+// never leave 0-byte local files or clobber existing files.
 func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.TransferProgress, error) {
 	fileName := path.Base(remotePath)
 	taskID := uuid.NewString()
@@ -544,15 +659,26 @@ func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.
 		Status:     "running",
 	}
 
-	localFile, err := os.Create(localPath)
-	if err != nil {
-		return progress, fmt.Errorf("创建本地文件失败: %w", err)
+	if dir := filepath.Dir(localPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return progress, fmt.Errorf("创建本地目录失败: %w", err)
+		}
 	}
-	defer localFile.Close()
 
-	var totalSize int64
+	var (
+		totalSize int64
+		err       error
+	)
+
 	if fs, ok := m.getFTP(sessionID); ok {
 		fs.mu.Lock()
+		if cErr := ensureFTPConnectedLocked(fs); cErr != nil {
+			fs.mu.Unlock()
+			progress.Status = "error"
+			progress.Error = cErr.Error()
+			m.emitProgress(progress)
+			return progress, cErr
+		}
 		if sz, szErr := fs.conn.FileSize(remotePath); szErr == nil {
 			totalSize = sz
 		}
@@ -567,6 +693,17 @@ func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.
 			m.emitProgress(progress)
 			return progress, fmt.Errorf("FTP 下载失败: %w", rErr)
 		}
+
+		localFile, cErr := os.Create(localPath)
+		if cErr != nil {
+			_ = resp.Close()
+			fs.mu.Unlock()
+			progress.Status = "error"
+			progress.Error = cErr.Error()
+			m.emitProgress(progress)
+			return progress, fmt.Errorf("创建本地文件失败: %w", cErr)
+		}
+
 		pr := &progressReader{
 			reader:    resp,
 			progress:  progress,
@@ -574,9 +711,13 @@ func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.
 			onUpdate:  m.emitProgress,
 		}
 		_, err = io.Copy(localFile, pr)
+		_ = localFile.Close()
 		_ = resp.Close()
 		fs.mu.Unlock()
 		progress = pr.progress
+		if err != nil {
+			_ = os.Remove(localPath)
+		}
 	} else {
 		sc, sErr := m.getSFTP(sessionID)
 		if sErr != nil {
@@ -592,11 +733,25 @@ func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.
 		src, oErr := sc.client.Open(remotePath)
 		if oErr != nil {
 			sc.mu.Unlock()
+			if isSFTPConnLost(oErr) {
+				m.CleanupSFTP(sessionID)
+			}
 			progress.Status = "error"
 			progress.Error = oErr.Error()
 			m.emitProgress(progress)
 			return progress, fmt.Errorf("SFTP 打开远程文件失败: %w", oErr)
 		}
+
+		localFile, cErr := os.Create(localPath)
+		if cErr != nil {
+			_ = src.Close()
+			sc.mu.Unlock()
+			progress.Status = "error"
+			progress.Error = cErr.Error()
+			m.emitProgress(progress)
+			return progress, fmt.Errorf("创建本地文件失败: %w", cErr)
+		}
+
 		pr := &progressReader{
 			reader:    src,
 			progress:  progress,
@@ -604,9 +759,16 @@ func (m *Manager) DownloadFile(sessionID, remotePath, localPath string) (models.
 			onUpdate:  m.emitProgress,
 		}
 		_, err = io.Copy(localFile, pr)
+		_ = localFile.Close()
 		_ = src.Close()
 		sc.mu.Unlock()
 		progress = pr.progress
+		if err != nil {
+			_ = os.Remove(localPath)
+			if isSFTPConnLost(err) {
+				m.CleanupSFTP(sessionID)
+			}
+		}
 	}
 
 	if err != nil {

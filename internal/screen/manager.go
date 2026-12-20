@@ -13,7 +13,7 @@ import (
 
 var (
 	safeScreenName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-	safeScreenID     = regexp.MustCompile(`^[0-9]+\.[a-zA-Z0-9_.-]{1,128}$`)
+	safeScreenID     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,160}$`)
 	screenLineRegexp = regexp.MustCompile(`^\s*(\d+)\.([^\s\t]+)\s+(.+)$`)
 	parenGroupRegexp = regexp.MustCompile(`\(([^)]+)\)`)
 	windowItemRegexp = regexp.MustCompile(`(\d+)([*\-$!?&@]?)\s+([^\s]+)`)
